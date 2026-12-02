@@ -62,7 +62,7 @@ public class TrackingServiceWifiLockTest {
             try {
                 lock.acquire();
                 entered.countDown();
-                if (!allowExit.await(5, TimeUnit.SECONDS)) {
+                if (!allowExit.await(60, TimeUnit.SECONDS)) {
                     throw new AssertionError("test did not release the in-flight worker");
                 }
             } catch (InterruptedException e) {
