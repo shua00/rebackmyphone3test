@@ -187,7 +187,13 @@ public class LanChatStoreLongRunPressureTest {
         try {
             // Use the production protocol encoder so Base64, byte length, fragment count,
             // and SHA-256 metadata are guaranteed to describe the same valid payload.
-            fixture = LanP2pFragments.split("x").get(0);
+            StringBuilder payload = new StringBuilder(LanP2pFragments.RAW_FRAGMENT_BYTES + 1);
+            for (int i = 0; i <= LanP2pFragments.RAW_FRAGMENT_BYTES; i++) {
+                payload.append('x');
+            }
+            // More than one fragment ensures the first persisted fragment is "stored",
+            // not "complete", while retaining a valid production-generated fixture.
+            fixture = LanP2pFragments.split(payload.toString()).get(0);
         } catch (Exception failure) {
             throw new AssertionError("Unable to create canonical fragment fixture", failure);
         }
