@@ -119,19 +119,20 @@ public class TrackingServiceLifecycleTest {
         Object registrationLock = field(service, "registrationLock");
         CountDownLatch registrationEntered = new CountDownLatch(1);
         CountDownLatch allowRegistrationToFinish = new CountDownLatch(1);
-        CountDownLatch destroyFinished = new CountDownLatch(1);
-        AtomicReference<Throwable> failure = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean registrationExited =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
 
         Thread registration = new Thread(() -> {
             synchronized (registrationLock) {
                 registrationEntered.countDown();
                 try {
                     if (!allowRegistrationToFinish.await(5, TimeUnit.SECONDS)) {
-                        failure.set(new AssertionError("registration release timed out"));
+                        throw new AssertionError("registration release timed out");
                     }
+                    registrationExited.set(true);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    failure.set(e);
+                    throw new AssertionError("registration critical section interrupted", e);
                 }
             }
         }, "test-registration-critical-section");
@@ -139,27 +140,24 @@ public class TrackingServiceLifecycleTest {
         assertTrue("registration critical section must be entered",
                 registrationEntered.await(5, TimeUnit.SECONDS));
 
-        Thread destroy = new Thread(() -> {
+        Thread release = new Thread(() -> {
             try {
-                service.onDestroy();
-            } catch (Throwable t) {
-                failure.set(t);
-            } finally {
-                destroyFinished.countDown();
+                allowRegistrationToFinish.await(100, TimeUnit.MILLISECONDS);
+                allowRegistrationToFinish.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        }, "test-service-destroy");
-        destroy.start();
+        }, "test-registration-release");
+        release.start();
 
-        assertFalse("destroy must wait while registration owns the lifecycle lock",
-                destroyFinished.await(100, TimeUnit.MILLISECONDS));
-        allowRegistrationToFinish.countDown();
-        assertTrue("destroy must finish after registration releases the lock",
-                destroyFinished.await(5, TimeUnit.SECONDS));
-        registration.join(5000);
-        destroy.join(5000);
+        // This call must wait for the in-flight registration critical section.
+        service.onDestroy();
 
-        if (failure.get() != null) throw new AssertionError("lifecycle race test failed", failure.get());
+        assertTrue("registration must leave its critical section before teardown returns",
+                registrationExited.get());
         assertTrue(booleanField(service, "serviceDestroyed"));
+        registration.join(5000);
+        release.join(5000);
     }
 
     @Test
