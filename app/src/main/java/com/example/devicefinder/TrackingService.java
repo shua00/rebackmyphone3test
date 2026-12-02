@@ -2021,7 +2021,7 @@ public class TrackingService extends Service implements LocationListener {
 
     private void registerBatteryMonitor() {
         synchronized (registrationLock) {
-            if (serviceDestroyed) return;
+            if (serviceDestroyed || batteryMonitor != null) return;
             batteryMonitor = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -8600,15 +8600,17 @@ public class TrackingService extends Service implements LocationListener {
                 batteryMonitor = null;
             }
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                if (networkCallback != null) {
+            if (networkCallback != null) {
+                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
-                    networkCallback = null;
                 }
-                if (wifiLanNetworkCallback != null) {
+                networkCallback = null;
+            }
+            if (wifiLanNetworkCallback != null) {
+                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     try { cm.unregisterNetworkCallback(wifiLanNetworkCallback); } catch (Exception ignored) {}
-                    wifiLanNetworkCallback = null;
                 }
+                wifiLanNetworkCallback = null;
             }
         }
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
