@@ -142,7 +142,7 @@
 | TS-DB-04 SQLite 事务原子性 | Outbox+recipient snapshot、ACK、Inbox persist-before-ACK、Fragment assemble/commit/ACK 的事务和幂等路径已静态核对 | NO CONFIRMED DEFECT (static audit) | 断电/强杀进程/磁盘写失败故障注入尚未执行 |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无待发送行数/正文上限、无 TTL/清理；Android Inbox 与 Python received_chat_messages 无清理；Peer 历史行参与收件人快照 | CONFIRMED (static audit) | 由 TS-DB-07 完成跨端容量、保留期限、去重墓碑与 Peer 身份策略设计 |
 | TS-DB-06 存储压力验证 | 测试仓库隔离分支 test/ts-db-06-storage-pressure；Run 46833148923，8/8 Jobs 成功；Android Robolectric 覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 会话上限/TTL；未覆盖 Python DB | VERIFIED (isolated automated CI, Android only) | 生产/真机长期运行、设备性能与 Python DB 压力未验收；Robolectric 数字不可当作手机性能结论 |
-| TS-DB-07 清理策略设计 | Python Outbox 200 条/8 MiB/7 天 TTL 候选最终 CI Run 46855931048 通过（8/8 Jobs）；Python 619 tests（1 skipped），Android testDebugUnitTest 与 Debug/Release APK 成功；Draft PR #2 单提交待独立审查。Android/Python 均 8 次/epoch、恢复 cooldown 60s，但早期退避不同；接收端未执行 created_at 年龄校验，因此 7 天不能直接作为 Inbox 墓碑删除期 | IN_PROGRESS (Python Outbox candidate verified; replay/tombstone policy pending) | 决定接收端最大消息年龄、旧版 sender 兼容窗口、时钟偏差安全余量和墓碑保留期限；未决前不删除 Inbox 去重记录 |
+| TS-DB-07 清理策略设计 | Python Outbox 200 条/8 MiB/7 天 TTL 候选最终 CI Run 46855931048 通过（8/8 Jobs）；Python 619 tests（1 skipped），Android testDebugUnitTest 与 Debug/Release APK 成功；Draft PR #2 待独立审查、未合并。Android/Python 均 8 次/epoch、恢复 cooldown 60s，但早期退避不同；接收端未执行 created_at 年龄校验，因此 7 天不能直接作为 Inbox 墓碑删除期 | IN_PROGRESS (Python Outbox candidate verified; replay/tombstone policy pending) | 决定接收端最大消息年龄、旧版 sender 兼容窗口、时钟偏差安全余量和墓碑保留期限；未决前不删除 Inbox 去重记录 |
 
 ### TS-DB-07 当前设计红线
 
