@@ -53,6 +53,11 @@ public class TrackingServiceWifiLockTest {
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TrackingServiceWifiLockTest");
         lock.setReferenceCounted(false);
         field("wifiLock").set(service, lock);
+        return startInFlightWorker(service, lock);
+    }
+
+    private static InFlightWorker startInFlightWorker(
+            TrackingService service, WifiManager.WifiLock lock) throws Exception {
         ((AtomicBoolean) field("reportInFlight").get(service)).set(true);
 
         CountDownLatch entered = new CountDownLatch(1);
@@ -127,6 +132,43 @@ public class TrackingServiceWifiLockTest {
                     worker.finished.getCount() == 1);
         } finally {
             if (worker != null) worker.finish();
+            controller.destroy();
+        }
+    }
+
+    @Test
+    public void staleAlarmCleanupMustNotReleaseLockForSubsequentReport()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        InFlightWorker firstReport = null;
+        InFlightWorker secondReport = null;
+        try {
+            stopStartupWorker(service);
+            firstReport = startInFlightWorker(service);
+
+            Intent alarm = new Intent(service, TrackingService.class);
+            alarm.setAction("ACTION_ALARM_TRIGGER");
+            service.onStartCommand(alarm, 0, 1);
+
+            WifiManager.WifiLock sharedLock = firstReport.lock;
+            firstReport.finish();
+            firstReport = null;
+
+            secondReport = startInFlightWorker(service, sharedLock);
+            ShadowLooper shadowMainLooper =
+                    org.robolectric.Shadows.shadowOf(Looper.getMainLooper());
+            shadowMainLooper.idleFor(15, TimeUnit.SECONDS);
+
+            assertTrue("a delayed cleanup from the previous alarm must not release "
+                            + "the WifiLock acquired by a subsequent report",
+                    sharedLock.isHeld());
+            assertTrue("the subsequent report must still be blocked at assertion time",
+                    secondReport.finished.getCount() == 1);
+        } finally {
+            if (firstReport != null) firstReport.finish();
+            if (secondReport != null) secondReport.finish();
             controller.destroy();
         }
     }
