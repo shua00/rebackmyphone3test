@@ -12,6 +12,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class ServiceRegistrationGateTest {
+    // Deterministic concurrency contract for TrackingService registration vs teardown.
     @Test
     public void registrationStartedFirstMustFinishBeforeCloseReturns() throws Exception {
         ServiceRegistrationGate gate = new ServiceRegistrationGate();
