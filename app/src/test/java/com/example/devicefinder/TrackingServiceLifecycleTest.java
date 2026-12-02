@@ -1208,7 +1208,9 @@ public class TrackingServiceLifecycleTest {
             registerNetwork.invoke(service);
             Method registerBattery = TrackingService.class.getDeclaredMethod("registerBatteryMonitor");
             registerBattery.setAccessible(true);
-            registerBattery.invoke(service);
+            if (field(service, "batteryMonitor") == null) {
+                registerBattery.invoke(service);
+            }
 
             Object defaultCallback = field(service, "networkCallback");
             Object wifiCallback = field(service, "wifiLanNetworkCallback");
