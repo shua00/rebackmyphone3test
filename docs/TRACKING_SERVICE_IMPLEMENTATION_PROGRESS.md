@@ -109,3 +109,21 @@
 - [审计与风险台账](TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md)
 - [状态与资源所有权/生命周期契约](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md)
 - [项目文档总索引](README.md)
+
+
+---
+
+## TS-DB-06：长期运行与 SQLite 存储压力验证（2026-12-02）
+
+- 状态：隔离自动化验证通过；真机长期运行验收未执行。
+- 测试仓库：`shua00/rebackmyphone3test`
+- 分支：`test/ts-db-06-storage-pressure`
+- 最终代码提交：`e17ba9a649ceef7260e8be10a9e277fbbd5a1c9b`
+- 新增测试：`LanChatStoreLongRunPressureTest.java`，4 项规模/恢复测试。
+- CI Run：`46833148923`，`completed / success`，7 个跨平台非 Android Job + Android build 全部成功。
+- Android 验证：`:app:testDebugUnitTest`、Debug APK、production-slim Release APK、Artifact 上传成功。
+- 关键数据：Outbox 600 终态 + 1 Pending；Inbox 800；Peer 300；Fragment 32 会话上限/超限/惰性过期清理通过。具体耗时、SQLite page_count、文件大小和解释见 [TS-DB-06 验证记录](TS_DB_06_STORAGE_PRESSURE_VALIDATION.md)。
+- 归因：本轮两次失败均为测试夹具/测试代码问题（协议元数据构造、移除旧变量残留、单片 fixture 被正确判定 complete）；最终修正使用生产协议编码器生成多片 payload。未发现因此需要修改生产数据库逻辑的证据。
+- 生产仓库/生产代码/生产测试/生产文档：均未修改；未创建生产 PR；未触发生产 CI。
+- 结论：自动化验证通过不等于真机性能验收通过，也不等于已解决 Inbox/Peer/Outbox 历史无限增长。暂不实施自动清理或 VACUUM。
+- 下一步：基于业务保留需求提出最小必要的历史保留/分批清理策略，先评估去重、ACK 恢复、UI 历史和资源成本，再另行申请生产修改授权。
