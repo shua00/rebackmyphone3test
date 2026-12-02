@@ -15,6 +15,11 @@ import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
+import android.location.LocationListener;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -150,6 +155,12 @@ public class TrackingServiceLifecycleTest {
 
     private static boolean booleanField(Object target, String name) throws Exception {
         return declaredField(target, name).getBoolean(target);
+    }
+
+    private static void invokePrivate(Object target, String name) throws Exception {
+        Method method = target.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        method.invoke(target);
     }
 
     private static boolean isThreadAliveNamed(String name) {
@@ -1059,5 +1070,101 @@ public class TrackingServiceLifecycleTest {
             controller.destroy();
         }
     }
+
+
+    @Test
+    public void destroyWaitsForAnInFlightRegistrationCriticalSection() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        Object registrationLock = field(service, "registrationLock");
+        CountDownLatch registrationEntered = new CountDownLatch(1);
+        CountDownLatch allowRegistrationToFinish = new CountDownLatch(1);
+        AtomicBoolean registrationExited = new AtomicBoolean(false);
+
+        Thread registration = new Thread(() -> {
+            synchronized (registrationLock) {
+                registrationEntered.countDown();
+                try {
+                    if (!allowRegistrationToFinish.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("registration release timed out");
+                    }
+                    registrationExited.set(true);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("registration critical section interrupted", e);
+                }
+            }
+        }, "test-registration-critical-section");
+        registration.start();
+        assertTrue("registration critical section must be entered",
+                registrationEntered.await(5, TimeUnit.SECONDS));
+
+        Thread release = new Thread(() -> {
+            try {
+                allowRegistrationToFinish.await(100, TimeUnit.MILLISECONDS);
+                allowRegistrationToFinish.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "test-registration-release");
+        release.start();
+
+        // Destroy runs on Robolectric's test thread and must wait for the registration lock.
+        controller.destroy();
+
+        assertTrue("registration must leave its critical section before teardown returns",
+                registrationExited.get());
+        assertTrue(booleanField(service, "serviceDestroyed"));
+        registration.join(5000);
+        release.join(5000);
+    }
+
+    @Test
+    public void destroyClearsOneShotLocationListenerAndCallbackOwnership() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        LocationListener listener = new LocationListener() {
+            @Override public void onLocationChanged(android.location.Location location) {}
+            @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+            @Override public void onProviderEnabled(String provider) {}
+            @Override public void onProviderDisabled(String provider) {}
+        };
+        setField(service, "singleLocationListener", listener);
+        setField(service, "singleLocationTimeoutHandler", new Handler(Looper.getMainLooper()));
+        setField(service, "singleLocationTimeoutRunnable", (Runnable) () -> {});
+
+        controller.destroy();
+
+        assertNull(field(service, "singleLocationListener"));
+        assertNull(field(service, "singleLocationTimeoutHandler"));
+        assertNull(field(service, "singleLocationTimeoutRunnable"));
+        assertNull(field(service, "batteryMonitor"));
+        assertNull(field(service, "networkCallback"));
+        assertNull(field(service, "wifiLanNetworkCallback"));
+    }
+
+    @Test
+    public void registrationEntryPointsCannotRegisterAfterDestroy() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        controller.destroy();
+
+        invokePrivate(service, "registerBatteryMonitor");
+        invokePrivate(service, "registerNetworkCallback");
+        invokePrivate(service, "startLocationUpdates");
+        invokePrivate(service, "requestSingleLocationAndReport");
+
+        assertTrue(booleanField(service, "serviceDestroyed"));
+        assertNull(field(service, "batteryMonitor"));
+        assertNull(field(service, "networkCallback"));
+        assertNull(field(service, "wifiLanNetworkCallback"));
+        assertNull(field(service, "singleLocationListener"));
+        assertNull(field(service, "singleLocationTimeoutHandler"));
+        assertNull(field(service, "singleLocationTimeoutRunnable"));
+    }
+
 
 }

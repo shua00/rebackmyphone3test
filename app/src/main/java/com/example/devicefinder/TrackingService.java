@@ -264,6 +264,11 @@ public class TrackingService extends Service implements LocationListener {
     public static volatile int GLOBAL_BATTERY_LEVEL = -1;
 
     private volatile boolean serviceDestroyed = false;
+    // Serializes system callback/location registration with service teardown.
+    private final Object registrationLock = new Object();
+    private LocationListener singleLocationListener;
+    private Handler singleLocationTimeoutHandler;
+    private Runnable singleLocationTimeoutRunnable;
     // 每个进程只生成一次；进程被系统杀死后重启会得到新的 Session。
     private static final String PROCESS_SESSION_ID = java.util.UUID.randomUUID().toString();
     private static final long PROCESS_START_WALL_TIME_MS = System.currentTimeMillis();
@@ -2168,7 +2173,9 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void registerBatteryMonitor() {
-        batteryMonitor = new BroadcastReceiver() {
+        synchronized (registrationLock) {
+            if (serviceDestroyed || batteryMonitor != null) return;
+            batteryMonitor = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (!Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) return;
@@ -2201,6 +2208,8 @@ public class TrackingService extends Service implements LocationListener {
             registerReceiver(batteryMonitor, filter);
         } catch (Exception e) {
             FileLogger.log(this, "BATTERY", "❌ 注册电池监听失败: " + e.getMessage());
+            batteryMonitor = null;
+        }
         }
     }
 
@@ -4790,6 +4799,8 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void registerNetworkCallback() {
+        synchronized (registrationLock) {
+        if (serviceDestroyed) return;
         ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         // Registration is a pair: default-route and all-Wi-Fi observers must both exist.
@@ -4887,6 +4898,7 @@ public class TrackingService extends Service implements LocationListener {
             networkCallback = null;
             wifiLanNetworkCallback = null;
             FileLogger.log(this, "NETWORK", "❌ 网络回调成对注册失败，已回滚并等待自愈重试: " + e.getMessage());
+        }
         }
     }
 
@@ -5039,6 +5051,8 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void startLocationUpdates() {
+        synchronized (registrationLock) {
+        if (serviceDestroyed || locationManager == null) return;
         try {
             locationManager.removeUpdates(this);
             boolean gpsOn = false;
@@ -5093,6 +5107,7 @@ public class TrackingService extends Service implements LocationListener {
         } catch (Exception e) {
             FileLogger.log(this, "LOCATION", "❌ 注册定位监听失败: " + e.getMessage());
         }
+        }
     }
 
     @Override
@@ -5111,55 +5126,83 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void requestSingleLocationAndReport() {
-        final boolean[] reported = new boolean[]{false};
-        final Handler timeoutHandler = new Handler(Looper.getMainLooper());
-        final LocationListener singleListener = new LocationListener() {
-            @Override
-            public void onLocationChanged(Location location) {
-                if (location != null) {
-                    lastLocation = location;
-                    FileLogger.log(TrackingService.this, "LOCATION", "📍 单次定位成功: provider="
-                            + location.getProvider() + ", acc=" + location.getAccuracy() + "m");
+        synchronized (registrationLock) {
+            if (serviceDestroyed || locationManager == null) return;
+            // A repeated startup trigger replaces the previous one-shot request.
+            cancelSingleLocationRequestLocked();
+            final java.util.concurrent.atomic.AtomicBoolean reported =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            final Handler timeoutHandler = new Handler(Looper.getMainLooper());
+            final LocationListener singleListener = new LocationListener() {
+                @Override
+                public void onLocationChanged(Location location) {
+                    if (serviceDestroyed || !reported.compareAndSet(false, true)) return;
+                    if (location != null) {
+                        lastLocation = location;
+                        FileLogger.log(TrackingService.this, "LOCATION", "📍 单次定位成功: provider="
+                                + location.getProvider() + ", acc=" + location.getAccuracy() + "m");
+                    }
+                    finishSingleLocationRequest(this);
+                    if (!serviceDestroyed) sendReport(true, false);
                 }
-                if (!reported[0]) {
-                    reported[0] = true;
-                    timeoutHandler.removeCallbacksAndMessages(null);
-                    try { locationManager.removeUpdates(this); } catch (Exception ignored) {}
-                    sendReport(true, false);
-                }
-            }
-            @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
-            @Override public void onProviderEnabled(String provider) {}
-            @Override public void onProviderDisabled(String provider) {}
-        };
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 0, 0, singleListener, Looper.getMainLooper());
-                FileLogger.log(this, "LOCATION", "📡 已请求 FUSED_PROVIDER（单次）");
-            } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 FUSED_PROVIDER 失败（忽略）: " + e.getMessage()); }
-        }
-        try {
-            List<String> pl = locationManager.getProviders(true);
-            if (pl != null && pl.contains(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0, 0, singleListener, Looper.getMainLooper());
-                FileLogger.log(this, "LOCATION", "📡 已请求 NETWORK provider（单次）");
-            }
-        } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 NETWORK 失败: " + e.getMessage()); }
-        try {
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, singleListener, Looper.getMainLooper());
-            FileLogger.log(this, "LOCATION", "📡 已请求 GPS provider（单次）");
-        } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 GPS 失败: " + e.getMessage()); }
-
-        timeoutHandler.postDelayed(() -> {
-            if (!reported[0]) {
-                reported[0] = true;
-                try { locationManager.removeUpdates(singleListener); } catch (Exception ignored) {}
+                @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+                @Override public void onProviderEnabled(String provider) {}
+                @Override public void onProviderDisabled(String provider) {}
+            };
+            Runnable timeoutRunnable = () -> {
+                if (serviceDestroyed || !reported.compareAndSet(false, true)) return;
+                finishSingleLocationRequest(singleListener);
+                if (serviceDestroyed) return;
                 FileLogger.log(this, "LOCATION", "⚠️ 60 秒内未获取到新定位，lastLocation="
                         + (lastLocation != null ? ("旧值(lat=" + lastLocation.getLatitude() + ")") : "无"));
                 sendReport(true, false);
+            };
+            singleLocationListener = singleListener;
+            singleLocationTimeoutHandler = timeoutHandler;
+            singleLocationTimeoutRunnable = timeoutRunnable;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 0, 0, singleListener, Looper.getMainLooper());
+                    FileLogger.log(this, "LOCATION", "📡 已请求 FUSED_PROVIDER（单次）");
+                } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 FUSED_PROVIDER 失败（忽略）: " + e.getMessage()); }
             }
-        }, 60000);
+            try {
+                List<String> pl = locationManager.getProviders(true);
+                if (pl != null && pl.contains(LocationManager.NETWORK_PROVIDER)) {
+                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0, 0, singleListener, Looper.getMainLooper());
+                    FileLogger.log(this, "LOCATION", "📡 已请求 NETWORK provider（单次）");
+                }
+            } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 NETWORK 失败（忽略）: " + e.getMessage()); }
+            try {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, singleListener, Looper.getMainLooper());
+                FileLogger.log(this, "LOCATION", "📡 已请求 GPS_PROVIDER（单次）");
+            } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 GPS 失败（忽略）: " + e.getMessage()); }
+            timeoutHandler.postDelayed(timeoutRunnable, 60000L);
+        }
+    }
+
+    private void finishSingleLocationRequest(LocationListener listener) {
+        synchronized (registrationLock) {
+            if (listener == null || singleLocationListener != listener) return;
+            cancelSingleLocationRequestLocked();
+        }
+    }
+
+    // Must be called while holding registrationLock.
+    private void cancelSingleLocationRequestLocked() {
+        LocationListener listener = singleLocationListener;
+        Handler timeoutHandler = singleLocationTimeoutHandler;
+        Runnable timeoutRunnable = singleLocationTimeoutRunnable;
+        singleLocationListener = null;
+        singleLocationTimeoutHandler = null;
+        singleLocationTimeoutRunnable = null;
+        if (timeoutHandler != null && timeoutRunnable != null) {
+            timeoutHandler.removeCallbacks(timeoutRunnable);
+        }
+        if (locationManager != null && listener != null) {
+            try { locationManager.removeUpdates(listener); } catch (Exception ignored) {}
+        }
     }
 
     private Location acquireFreshLocation(long timeoutMs) {
@@ -11022,7 +11065,10 @@ public class TrackingService extends Service implements LocationListener {
         logLifecycle("SERVICE_DESTROY", "isForegroundStarted=" + isForegroundStarted);
         FileLogger.log(this, "SERVICE", "🛑 服务销毁");
         lanDispatchGate.closeService(() -> {
-            serviceDestroyed = true;
+            synchronized (registrationLock) {
+                serviceDestroyed = true;
+                cancelSingleLocationRequestLocked();
+            }
             revokeAllLanPathResourceOwnersForService();
         });
         // Serialize with scheduleNextReport so no stale hardware alarm survives teardown.
@@ -11109,7 +11155,25 @@ public class TrackingService extends Service implements LocationListener {
         } catch (Exception ignored) {}
         activeBubbles.clear();
 
-        if (batteryMonitor != null) { try { unregisterReceiver(batteryMonitor); } catch (Exception ignored) {} }
+        synchronized (registrationLock) {
+            if (batteryMonitor != null) {
+                try { unregisterReceiver(batteryMonitor); } catch (Exception ignored) {}
+                batteryMonitor = null;
+            }
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (networkCallback != null) {
+                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+                }
+                networkCallback = null;
+            }
+            if (wifiLanNetworkCallback != null) {
+                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    try { cm.unregisterNetworkCallback(wifiLanNetworkCallback); } catch (Exception ignored) {}
+                }
+                wifiLanNetworkCallback = null;
+            }
+        }
         if (lanHotspotStateReceiver != null) {
             try { unregisterReceiver(lanHotspotStateReceiver); } catch (Exception ignored) { }
             lanHotspotStateReceiver = null;
@@ -11121,13 +11185,6 @@ public class TrackingService extends Service implements LocationListener {
         // Its finally block is the sole release point; Service teardown must not race it.
         if (sensorManager != null && motionListener != null) sensorManager.cancelTriggerSensor(motionListener, motionSensor);
         handler.removeCallbacks(networkRefreshRunnable);
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) cm.unregisterNetworkCallback(networkCallback);
-            if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                cm.unregisterNetworkCallback(wifiLanNetworkCallback);
-            }
-        } catch (Exception ignored) {}
     }
 
     // ★ 补丁3：无痕极速复活（划掉后台后 2 秒内由 AlarmManager + JobScheduler 双路拉活）
