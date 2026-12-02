@@ -154,7 +154,7 @@ public class TrackingServiceWifiLockTest {
                     InputStream input = socket.getInputStream();
                     int a = -1, b = -1, c = -1, d;
                     while ((d = input.read()) != -1) {
-                        if (a == '\\r' && b == '\\n' && c == '\\r' && d == '\\n') break;
+                        if (a == '\r' && b == '\n' && c == '\r' && d == '\n') break;
                         a = b;
                         b = c;
                         c = d;
