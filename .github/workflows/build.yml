@@ -11,6 +11,7 @@ on:
       - "main"
       - "master"
       - "feature/lan-p2p-v2-only"
+      - "test/ts-lc-01-02-registration-destroy-race"
     paths:
       # Android source and build inputs
       - "app/**"
