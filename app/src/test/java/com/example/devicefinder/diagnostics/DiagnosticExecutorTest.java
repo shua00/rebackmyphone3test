@@ -10,6 +10,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class DiagnosticExecutorTest {
@@ -78,10 +79,12 @@ public class DiagnosticExecutorTest {
         CountDownLatch workerStarted = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);
         CountDownLatch workerExited = new CountDownLatch(1);
+        AtomicReference<Thread> workerThread = new AtomicReference<>();
         DiagnosticExecutor.TestCase ignoringInterrupt = new DiagnosticExecutor.TestCase(
                 "ignores_interrupt", new DiagnosticExecutor.Probe() {
             public boolean isSupported() { return true; }
             public Map<String, Long> execute() {
+                workerThread.set(Thread.currentThread());
                 workerStarted.countDown();
                 try {
                     while (true) {
@@ -110,6 +113,9 @@ public class DiagnosticExecutorTest {
             releaseWorker.countDown();
             assertTrue("Probe worker did not exit after release",
                     workerExited.await(2, TimeUnit.SECONDS));
+            workerThread.get().join(2000L);
+            assertFalse("Probe wrapper must release its global slot before the next test",
+                    workerThread.get().isAlive());
         }
     }
 
@@ -118,11 +124,13 @@ public class DiagnosticExecutorTest {
         CountDownLatch firstWorkerStarted = new CountDownLatch(1);
         CountDownLatch releaseFirstWorker = new CountDownLatch(1);
         CountDownLatch firstWorkerExited = new CountDownLatch(1);
+        AtomicReference<Thread> firstWorkerThread = new AtomicReference<>();
         AtomicInteger secondProbeExecutions = new AtomicInteger();
         DiagnosticExecutor.TestCase first = new DiagnosticExecutor.TestCase(
                 "non_cooperative_first", new DiagnosticExecutor.Probe() {
             public boolean isSupported() { return true; }
             public Map<String, Long> execute() {
+                firstWorkerThread.set(Thread.currentThread());
                 firstWorkerStarted.countDown();
                 try {
                     while (true) {
@@ -163,6 +171,9 @@ public class DiagnosticExecutorTest {
             releaseFirstWorker.countDown();
             assertTrue("first Probe worker did not exit after release",
                     firstWorkerExited.await(2, TimeUnit.SECONDS));
+            firstWorkerThread.get().join(2000L);
+            assertFalse("Probe wrapper must release its global slot before the next test",
+                    firstWorkerThread.get().isAlive());
         }
     }
 
