@@ -121,6 +121,7 @@ public class TrackingServiceLifecycleTest {
     public static class FailOnceRegistrationService extends TrackingService {
         volatile boolean failWifiRegistration;
         volatile boolean failBatteryRegistration;
+        volatile android.content.BroadcastReceiver failedBatteryReceiver;
 
         @Override
         void registerWifiLanNetworkCallback(android.net.ConnectivityManager cm,
@@ -138,6 +139,7 @@ public class TrackingServiceLifecycleTest {
                 android.content.IntentFilter filter) {
             if (failBatteryRegistration) {
                 failBatteryRegistration = false;
+                failedBatteryReceiver = receiver;
                 throw new IllegalStateException("injected battery receiver registration failure");
             }
             super.registerBatteryReceiver(receiver, filter);
@@ -1277,10 +1279,11 @@ public class TrackingServiceLifecycleTest {
 
             assertNull("failed registration must not retain an unregistered receiver",
                     field(service, "batteryMonitor"));
-            assertTrue("failed registration must leave no platform receiver registered",
+            final Object failedReceiver = service.failedBatteryReceiver;
+            assertNotNull("failure injection must capture the attempted receiver", failedReceiver);
+            assertFalse("failed receiver must not appear in platform registrations",
                     shadowApplication.getRegisteredReceivers().stream()
-                            .noneMatch(wrapper -> wrapper.getBroadcastReceiver()
-                                    instanceof android.content.BroadcastReceiver));
+                            .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == failedReceiver));
 
             register.invoke(service);
             Object receiver = field(service, "batteryMonitor");
