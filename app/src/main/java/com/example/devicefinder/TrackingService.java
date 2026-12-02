@@ -170,6 +170,10 @@ import java.util.zip.GZIPOutputStream;
 public class TrackingService extends Service implements LocationListener {
 
     private LocationManager locationManager;
+    // One-shot location resources are Service-owned so teardown can cancel them.
+    private LocationListener singleLocationListener;
+    private Handler singleLocationTimeoutHandler;
+    private Runnable singleLocationTimeoutRunnable;
     private final Handler handler = new Handler(Looper.getMainLooper());
     // Serializes external callback/listener registration with Service teardown.
     private final ServiceRegistrationGate registrationGate = new ServiceRegistrationGate();
@@ -5131,6 +5135,7 @@ public class TrackingService extends Service implements LocationListener {
     private void requestSingleLocationAndReportWhileOpen() {
         final boolean[] reported = new boolean[]{false};
         final Handler timeoutHandler = new Handler(Looper.getMainLooper());
+        singleLocationTimeoutHandler = timeoutHandler;
         final LocationListener singleListener = new LocationListener() {
             @Override
             public void onLocationChanged(Location location) {
@@ -5143,6 +5148,9 @@ public class TrackingService extends Service implements LocationListener {
                     reported[0] = true;
                     timeoutHandler.removeCallbacksAndMessages(null);
                     try { locationManager.removeUpdates(this); } catch (Exception ignored) {}
+                    if (singleLocationListener == this) singleLocationListener = null;
+                    if (singleLocationTimeoutHandler == timeoutHandler) singleLocationTimeoutHandler = null;
+                    singleLocationTimeoutRunnable = null;
                     sendReport(true, false);
                 }
             }
@@ -5150,6 +5158,7 @@ public class TrackingService extends Service implements LocationListener {
             @Override public void onProviderEnabled(String provider) {}
             @Override public void onProviderDisabled(String provider) {}
         };
+        singleLocationListener = singleListener;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
@@ -5169,15 +5178,20 @@ public class TrackingService extends Service implements LocationListener {
             FileLogger.log(this, "LOCATION", "📡 已请求 GPS provider（单次）");
         } catch (Exception e) { FileLogger.log(this, "LOCATION", "⚠️ 请求 GPS 失败: " + e.getMessage()); }
 
-        timeoutHandler.postDelayed(() -> {
+        Runnable timeoutRunnable = () -> {
             if (!reported[0]) {
                 reported[0] = true;
                 try { locationManager.removeUpdates(singleListener); } catch (Exception ignored) {}
+                if (singleLocationListener == singleListener) singleLocationListener = null;
+                if (singleLocationTimeoutHandler == timeoutHandler) singleLocationTimeoutHandler = null;
+                singleLocationTimeoutRunnable = null;
                 FileLogger.log(this, "LOCATION", "⚠️ 60 秒内未获取到新定位，lastLocation="
                         + (lastLocation != null ? ("旧值(lat=" + lastLocation.getLatitude() + ")") : "无"));
                 sendReport(true, false);
             }
-        }, 60000);
+        };
+        singleLocationTimeoutRunnable = timeoutRunnable;
+        timeoutHandler.postDelayed(timeoutRunnable, 60000);
     }
 
     private Location acquireFreshLocation(long timeoutMs) {
@@ -11117,7 +11131,16 @@ public class TrackingService extends Service implements LocationListener {
         // tasks still need this handle while the executor queues are draining.
         LanChatStore storeToClose = lanChatStore;
         closeLanChatStoreAfterExecutors(storeToClose);
+        if (singleLocationTimeoutHandler != null && singleLocationTimeoutRunnable != null) {
+            singleLocationTimeoutHandler.removeCallbacks(singleLocationTimeoutRunnable);
+        }
+        singleLocationTimeoutRunnable = null;
+        singleLocationTimeoutHandler = null;
         if (locationManager != null) {
+            if (singleLocationListener != null) {
+                try { locationManager.removeUpdates(singleLocationListener); } catch (Exception ignored) { }
+                singleLocationListener = null;
+            }
             try { locationManager.removeUpdates(this); } catch (Exception e) { FileLogger.log(this, "SERVICE", "⚠️ removeUpdates 失败: " + e.getMessage()); }
         }
         try {
