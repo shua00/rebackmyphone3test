@@ -17,7 +17,7 @@
 | 建档时 HEAD | `a5b4e36be4a02fe3b1bd460252f423ba82a34566` |
 | HEAD 提交说明 | `Record R-03 full CI success` |
 | TrackingService 路径 | `app/src/main/java/com/example/devicefinder/TrackingService.java` |
-| TrackingService Blob SHA | `3cd9def09d8f63c1e46cc0df13dba9814e1c67ea` |
+| TrackingService Blob SHA | `8be30a62c67033284ff141fd04ce508866f11101` |
 | 文件行数 | 11,161（按换行分割计数） |
 | 生产代码修改 | 0 |
 | 测试代码修改 | 0 |
@@ -127,3 +127,35 @@
 - 生产仓库/生产代码/生产测试/生产文档：均未修改；未创建生产 PR；未触发生产 CI。
 - 结论：自动化验证通过不等于真机性能验收通过，也不等于已解决 Inbox/Peer/Outbox 历史无限增长。暂不实施自动清理或 VACUUM。
 - 下一步：基于业务保留需求提出最小必要的历史保留/分批清理策略，先评估去重、ACK 恢复、UI 历史和资源成本，再另行申请生产修改授权。
+
+
+
+## TS-DB-01～TS-DB-07：数据库生命周期、完整性与长期存储治理（2026-12-02）
+
+本节将前序分段审计、隔离测试与当前结论统一登记。生产代码基线：分支 feature/lan-p2p-v2-only，HEAD 684d65c66b02847b0368051bcda628becfb89419；TrackingService Blob 8be30a62c67033284ff141fd04ce508866f11101。除 TS-DB-06 明确标注的隔离测试外，以下结论均不是设备级运行时证明。
+
+| 专题 | 当前结论/证据 | 状态 | 下一步 |
+|---|---|---|---|
+| TS-DB-01 Store 关闭等待 | 已检查 sendReport()/flushPendingReports() 及 TrackingService 内 Store 直接引用；未发现 reportExecutor 报告路径直接访问 LanChatStore。不能仅因 reportExecutor 未纳入 Store drain 就认定 DB 并发关闭缺陷 | NO CONFIRMED DEFECT (static audit) | 动态验证 DB-LC-01：Listener 退出与 Store close 的边界 |
+| TS-DB-02 销毁与延迟任务入队 | 已核对 onDestroy 顺序、Scheduler/执行器关闭、Discovery/Outbox/Fragment 等任务的拒绝处理；未确认延迟任务在销毁后重新入队的缺陷 | NO CONFIRMED DEFECT (static audit) | 对 Handler postDelayed 检查与提交之间窗口做故障注入 |
+| TS-DB-03 Store 引用与关闭 | volatile 引用、执行器 drain、关闭线程清空引用后 close 的顺序已核对；新旧 Service helper 交叠仍需动态验证 | NO CONFIRMED DEFECT (static audit) | 验证 DB-LC-01：Listener join 超时后是否仍可能进行同步 DB 操作 |
+| TS-DB-04 SQLite 事务原子性 | Outbox+recipient snapshot、ACK、Inbox persist-before-ACK、Fragment assemble/commit/ACK 的事务和幂等路径已静态核对 | NO CONFIRMED DEFECT (static audit) | 断电/强杀进程/磁盘写失败故障注入尚未执行 |
+| TS-DB-05 长期存储增长 | Outbox 终态清理 API 存在但未发现生产调用；Inbox/Peer 未见容量上限或持久化清理策略 | CONFIRMED (static audit) | 由 TS-DB-07 完成调用链、产品历史与保留期限设计 |
+| TS-DB-06 存储压力验证 | 测试仓库隔离分支 test/ts-db-06-storage-pressure；Run 46833148923，8/8 Jobs 成功；规模覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 会话上限/TTL | VERIFIED (isolated automated CI) | 生产/真机长期运行与设备性能未验收；Robolectric 数字不可当作手机性能结论 |
+| TS-DB-07 清理策略设计 | 正在只读核对终态 Outbox 清理调用方、UI/history 依赖、Inbox 去重/legacy ID、Peer 身份与 route lease、SQLite WAL/freelist/VACUUM 收益 | IN_PROGRESS (read-only audit/design) | 完成调用链矩阵与保留策略比较后，先在测试仓库隔离分支验证；不直接修改生产 |
+
+### TS-DB-07 当前设计红线
+
+1. 不清理 Pending Outbox；终态清理必须先确认消息历史、统计和 UI 可见性。
+2. Inbox 不得仅按 received_at_ms 删除，否则迟到重复消息可能失去 message_id 去重依据；先明确最大重试/迟到重放期限，并评估正文历史与去重墓碑分离。
+3. 不按 route lease 过期直接删除 Peer；先区分稳定 Peer 身份与临时路由缓存，并检查所有消费方。
+4. SQLite freelist/page_count 下降不等于 DB 文件立即缩小；不得未经测量就增加 VACUUM、checkpoint 或后台清理任务。
+5. 任何清理均须低优先级、分批、可中断，不阻塞 LAN 快速路径，不增加常驻线程/高频扫描/网络流量。
+6. 现有 Outbox 7 天 TTL 只适用于当前 Outbox 未完成消息策略，不得直接套用到 Inbox 或 Peer。
+
+### 证据边界
+
+- TS-DB-01～04 是当前代码快照上的静态调用链审计结论，不等于动态故障注入通过。
+- TS-DB-06 是隔离测试仓库的 Robolectric/CI 证据，不等于生产分支测试或真机性能验收。
+- TS-DB-05 是长期增长风险确认，不代表已经发生用户数据丢失。
+- TS-DB-07 仍是只读设计工作，尚未形成获批的实现方案。
