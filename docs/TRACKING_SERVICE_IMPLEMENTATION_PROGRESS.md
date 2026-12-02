@@ -231,3 +231,21 @@
 - 代码提交 `6449bed12bcb44473d93bc8f15a2538d4f688b48` 的 Run `46984574887`（#64）8/8 Jobs 成功，Android 单元测试、Debug APK、Slim Release APK 均通过；Artifact 819,974 bytes，ID `15661870742`。
 - 为避免用 null Location 冒充成功定位，随后修正为非空 GPS Location 并增加 `lastLocation` 断言；修正提交 `0453b00a78e277f81d497571c5fbcfec14ca6762`，Run `46985323618`（#65）最终 8/8 Jobs 成功，Android `:app:testDebugUnitTest`、Debug APK、`includeDiagnostics=false` Slim Release APK 均通过。Artifact `app-diagnostic-and-slim-apks`，820,048 bytes，ID `15662725327`。
 - 真实 LocationListener 和 timeout Handler 均指定主 Looper；本测试的两个回调顺序是确定性顺序注入，不是多线程并发测试。真实设备/OEM Handler 调度仍待验证。
+
+
+### TS-LC 注册失败回滚与重试故障注入（2026-12-03）
+
+- 新增 `TrackingServiceLifecycleTest.secondNetworkCallbackRegistrationFailureRollsBackFirstAndAllowsRetry`：
+  - 先让默认网络 Callback 注册成功，再在 Wi-Fi Callback 注册前注入异常。
+  - 断言默认网络 Callback 已注销、两个 Service Callback 字段均清空。
+  - 随后重试，断言两个 Callback 均成功注册；Service destroy 后再次确认两个平台 Callback 均注销。
+- 新增 `TrackingServiceLifecycleTest.batteryReceiverRegistrationFailureClearsStateAndAllowsRetry`：
+  - 在平台 Receiver 注册调用前注入异常。
+  - 断言失败 Receiver 未出现在平台注册集合，Service 的 `batteryMonitor` 字段清空。
+  - 随后重试，断言新 Receiver 已成功注册；finally destroy 负责正常注销。
+- 最小生产候选修正：Battery Receiver 注册异常时将 `batteryMonitor` 置为 null，避免保留未注册的 Receiver 引用；NetworkCallback 成对注册的既有 catch/rollback 逻辑经故障注入得到覆盖。
+- 为故障注入增加两个 package-private 窄测试钩子：Wi-Fi Callback 注册前钩子和 Battery Receiver 平台注册封装。Wi-Fi Callback 仍在原注册方法内直接调用 `ConnectivityManager.registerNetworkCallback()`；未引入新线程、定时器或第三方依赖。
+- 最终候选提交 `074e11a36af347622a6ccac9ed5e7458279901fa`，Run `46987199352`（#66）8/8 Jobs 成功；Android `testDebugUnitTest`、Debug APK、`includeDiagnostics=false` Slim Release APK 均通过；Python 619 tests（1 skipped）、Linux/Windows 三节点模拟器、Rescue2 模型、Windows Socket Binding 全部通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,293 bytes，ID `15663451556`。
+- 测试边界：Robolectric 注入注册 API 抛异常，验证状态回滚和重试；不代表 Android OEM/真实设备系统服务异常行为已验证。注册与 Service destroy 真正并发交错、Receiver 在平台调用“部分成功后再抛异常”等情况仍未覆盖。
+- 当前状态：TS-LC-01/02 隔离候选自动化 CI 已通过；独立审查仍未完成，真机/OEM验证未完成。不得据此宣称生产已修复或同步。
