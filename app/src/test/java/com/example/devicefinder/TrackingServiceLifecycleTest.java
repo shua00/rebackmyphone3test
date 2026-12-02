@@ -1185,4 +1185,72 @@ public class TrackingServiceLifecycleTest {
                                 == field(service, "batteryMonitor")));
     }
 
+
+    @Test
+    public void actualRegistrationEntrypointsRejectCallsAfterServiceDestroy() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        android.net.ConnectivityManager connectivityManager =
+                (android.net.ConnectivityManager) service.getSystemService(
+                        android.content.Context.CONNECTIVITY_SERVICE);
+        ShadowConnectivityManager shadowConnectivity = Shadows.shadowOf(connectivityManager);
+        ShadowApplication shadowApplication = Shadows.shadowOf(service.getApplication());
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            Method registerNetwork = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            registerNetwork.setAccessible(true);
+            registerNetwork.invoke(service);
+            Method registerBattery = TrackingService.class.getDeclaredMethod("registerBatteryMonitor");
+            registerBattery.setAccessible(true);
+            registerBattery.invoke(service);
+
+            Object defaultCallback = field(service, "networkCallback");
+            Object wifiCallback = field(service, "wifiLanNetworkCallback");
+            Object batteryReceiver = field(service, "batteryMonitor");
+            assertNotNull(defaultCallback);
+            assertNotNull(wifiCallback);
+            assertNotNull(batteryReceiver);
+            assertTrue(shadowConnectivity.getNetworkCallbacks().size() == 2);
+            assertTrue(shadowApplication.getRegisteredReceivers().stream()
+                    .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == batteryReceiver));
+        } finally {
+            controller.destroy();
+        }
+
+        assertTrue("destroy must close the actual Service registration gate",
+                ((ServiceRegistrationGate) field(service, "registrationGate")).isClosed());
+
+        Method registerNetwork = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+        registerNetwork.setAccessible(true);
+        registerNetwork.invoke(service);
+        Method registerBattery = TrackingService.class.getDeclaredMethod("registerBatteryMonitor");
+        registerBattery.setAccessible(true);
+        registerBattery.invoke(service);
+        Method startLocation = TrackingService.class.getDeclaredMethod("startLocationUpdates");
+        startLocation.setAccessible(true);
+        startLocation.invoke(service);
+        Method locateOnce = TrackingService.class.getDeclaredMethod("requestSingleLocationAndReport");
+        locateOnce.setAccessible(true);
+        locateOnce.invoke(service);
+
+        assertTrue("post-destroy calls must not re-register either platform callback",
+                shadowConnectivity.getNetworkCallbacks().isEmpty());
+        assertFalse("post-destroy calls must not re-register the battery receiver",
+                shadowApplication.getRegisteredReceivers().stream()
+                        .anyMatch(wrapper -> wrapper.getBroadcastReceiver()
+                                == field(service, "batteryMonitor")));
+        assertNull("post-destroy locate-once call must not publish a Listener",
+                field(service, "singleLocationListener"));
+        assertNull("post-destroy locate-once call must not publish a timeout Handler",
+                field(service, "singleLocationTimeoutHandler"));
+        assertNull("post-destroy locate-once call must not publish a timeout Runnable",
+                field(service, "singleLocationTimeoutRunnable"));
+    }
+
 }
