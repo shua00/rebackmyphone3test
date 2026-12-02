@@ -8,6 +8,11 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import android.location.LocationListener;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import java.net.DatagramSocket;
 
 import static org.junit.Assert.assertFalse;
@@ -29,6 +34,19 @@ public class TrackingServiceLifecycleTest {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.getBoolean(target);
+    }
+
+
+    private static void invokePrivate(Object target, String name) throws Exception {
+        Method method = target.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        method.invoke(target);
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     @Test
@@ -56,6 +74,59 @@ public class TrackingServiceLifecycleTest {
             assertTrue("listener worker must be interrupted or already terminated",
                     listener.isInterrupted() || !listener.isAlive());
         }
+    }
+
+
+    @Test
+    public void destroyClearsOneShotLocationListenerAndTimeoutOwnership() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        LocationListener listener = new LocationListener() {
+            @Override public void onLocationChanged(android.location.Location location) {}
+            @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+            @Override public void onProviderEnabled(String provider) {}
+            @Override public void onProviderDisabled(String provider) {}
+        };
+        setField(service, "singleLocationListener", listener);
+        setField(service, "singleLocationTimeoutHandler", new Handler(Looper.getMainLooper()));
+        setField(service, "singleLocationTimeoutRunnable", (Runnable) () -> {});
+
+        controller.destroy();
+
+        assertNull("one-shot listener reference must be revoked",
+                field(service, "singleLocationListener"));
+        assertNull("one-shot timeout handler reference must be revoked",
+                field(service, "singleLocationTimeoutHandler"));
+        assertNull("one-shot timeout callback reference must be revoked",
+                field(service, "singleLocationTimeoutRunnable"));
+        assertNull("battery receiver reference must be revoked",
+                field(service, "batteryMonitor"));
+        assertNull("default network callback reference must be revoked",
+                field(service, "networkCallback"));
+        assertNull("Wi-Fi network callback reference must be revoked",
+                field(service, "wifiLanNetworkCallback"));
+    }
+
+    @Test
+    public void registrationEntryPointsCannotRegisterAfterDestroy() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        controller.destroy();
+
+        invokePrivate(service, "registerBatteryMonitor");
+        invokePrivate(service, "registerNetworkCallback");
+        invokePrivate(service, "startLocationUpdates");
+        invokePrivate(service, "requestSingleLocationAndReport");
+
+        assertTrue(booleanField(service, "serviceDestroyed"));
+        assertNull(field(service, "batteryMonitor"));
+        assertNull(field(service, "networkCallback"));
+        assertNull(field(service, "wifiLanNetworkCallback"));
+        assertNull(field(service, "singleLocationListener"));
+        assertNull(field(service, "singleLocationTimeoutHandler"));
+        assertNull(field(service, "singleLocationTimeoutRunnable"));
     }
 
     @Test
