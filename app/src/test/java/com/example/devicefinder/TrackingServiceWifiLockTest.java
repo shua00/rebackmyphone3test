@@ -14,8 +14,6 @@ import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -40,7 +38,7 @@ public class TrackingServiceWifiLockTest {
     }
 
     /**
-     * Hold the service's shared WifiLock from a real background executor thread.
+     * Hold the service's shared WifiLock from a real background worker thread.
      * reportInFlight is set to model sendReport's admission gate: the alarm's
      * duplicate sendReport call must be rejected while this worker owns the lock.
      *
@@ -60,8 +58,7 @@ public class TrackingServiceWifiLockTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch allowExit = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
-        ExecutorService executor = (ExecutorService) field("reportExecutor").get(service);
-        Future<?> future = executor.submit(() -> {
+        Thread worker = new Thread(() -> {
             try {
                 lock.acquire();
                 entered.countDown();
@@ -75,31 +72,34 @@ public class TrackingServiceWifiLockTest {
                 if (lock.isHeld()) lock.release();
                 finished.countDown();
             }
-        });
+        }, "TrackingServiceWifiLockTest-worker");
+        worker.setDaemon(true);
+        worker.start();
         assertTrue("background report worker should acquire the lock",
                 entered.await(2, TimeUnit.SECONDS));
-        return new InFlightWorker(lock, allowExit, finished, future);
+        return new InFlightWorker(lock, allowExit, finished, worker);
     }
 
     private static final class InFlightWorker {
         final WifiManager.WifiLock lock;
         final CountDownLatch allowExit;
         final CountDownLatch finished;
-        final Future<?> future;
+        final Thread worker;
 
         InFlightWorker(WifiManager.WifiLock lock, CountDownLatch allowExit,
-                       CountDownLatch finished, Future<?> future) {
+                       CountDownLatch finished, Thread worker) {
             this.lock = lock;
             this.allowExit = allowExit;
             this.finished = finished;
-            this.future = future;
+            this.worker = worker;
         }
 
         void finish() throws Exception {
             allowExit.countDown();
             assertTrue("background worker should finish during test cleanup",
                     finished.await(2, TimeUnit.SECONDS));
-            future.get(2, TimeUnit.SECONDS);
+            worker.join(2000L);
+            assertTrue("background worker thread should terminate", !worker.isAlive());
         }
     }
 
