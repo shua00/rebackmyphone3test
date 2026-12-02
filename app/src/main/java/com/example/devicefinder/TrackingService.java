@@ -5133,6 +5133,9 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void requestSingleLocationAndReportWhileOpen() {
+        // Coalesce concurrent manual/UDP/HTTP locate-once triggers. The active request's
+        // Listener and timeout remain Service-owned until success, timeout, or teardown.
+        if (singleLocationListener != null) return;
         final boolean[] reported = new boolean[]{false};
         final Handler timeoutHandler = new Handler(Looper.getMainLooper());
         singleLocationTimeoutHandler = timeoutHandler;
