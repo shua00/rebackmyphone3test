@@ -159,3 +159,4 @@
 - TS-DB-06 是隔离测试仓库的 Robolectric/CI 证据，不等于生产分支测试或真机性能验收。
 - TS-DB-05 是长期增长风险确认，不代表已经发生用户数据丢失。
 - TS-DB-07 仍是只读设计工作，尚未形成获批的实现方案。
+- 详细审计与候选策略：[TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。已纠正 Outbox 清理调用链：ChatActivity 存在用户确认的手动终态清理，不存在自动清理。
