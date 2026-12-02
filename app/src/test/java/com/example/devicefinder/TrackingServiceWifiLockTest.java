@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.wifi.WifiManager;
 import android.os.Looper;
+import android.os.PowerManager;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -612,4 +613,128 @@ public class TrackingServiceWifiLockTest {
             if (worker != null) worker.finish();
         }
     }
+    private static PowerManager.WakeLock installServiceWakeLock(TrackingService service)
+            throws Exception {
+        PowerManager manager =
+                (PowerManager) service.getSystemService(Context.POWER_SERVICE);
+        PowerManager.WakeLock lock = manager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "TrackingServiceWakeLockTest");
+        lock.setReferenceCounted(false);
+        field("wakeLock").set(service, lock);
+        return lock;
+    }
+
+    private static void awaitReportGateClear(TrackingService service, long timeoutSeconds)
+            throws Exception {
+        AtomicBoolean inFlight = (AtomicBoolean) field("reportInFlight").get(service);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (inFlight.get() && System.nanoTime() < deadline) Thread.sleep(10L);
+        assertFalse("report task must clear its in-flight gate", inFlight.get());
+    }
+
+    @Test
+    public void destroyingServiceDuringRealReportKeepsWakeLockUntilWorkerFinishes()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        LocalHttpEndpoint endpoint = new LocalHttpEndpoint(500, "");
+        PowerManager.WakeLock lock = null;
+        boolean wakeLockRetainedAtDestroy = false;
+        try {
+            stopStartupWorker(service);
+            lock = installServiceWakeLock(service);
+            invokeReportWithUrl(service, endpoint.url());
+
+            endpoint.awaitRequest();
+            assertTrue("real report worker must hold WakeLock before service destruction",
+                    lock.isHeld());
+
+            controller.destroy();
+            assertTrue("service should enter destroyed state",
+                    field("serviceDestroyed").getBoolean(service));
+            wakeLockRetainedAtDestroy = lock.isHeld();
+
+            endpoint.sendResponse();
+            awaitReportFinished(service);
+            assertFalse("real report worker should release WakeLock after its HTTP request finishes",
+                    lock.isHeld());
+        } finally {
+            try {
+                endpoint.close();
+            } finally {
+                if (!field("serviceDestroyed").getBoolean(service)) controller.destroy();
+            }
+        }
+        assertTrue("destroying Service must not release WakeLock while its real report worker is active",
+                wakeLockRetainedAtDestroy);
+    }
+
+    @Test
+    public void queuedReportDoesNotAcquireWakeLockOrRunAfterServiceDestroy()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        LocalHttpEndpoint endpoint = new LocalHttpEndpoint(500, "");
+        CountDownLatch workersEntered = new CountDownLatch(5);
+        CountDownLatch releaseWorkers = new CountDownLatch(1);
+        PowerManager.WakeLock lock = null;
+        ThreadPoolExecutor executor = null;
+        boolean wakeLockReacquiredAfterDestroy = false;
+        boolean requestStartedAfterDestroy = false;
+        try {
+            stopStartupWorker(service);
+            lock = installServiceWakeLock(service);
+            executor = (ThreadPoolExecutor) field("reportExecutor").get(service);
+
+            for (int i = 0; i < 5; i++) {
+                executor.execute(() -> {
+                    workersEntered.countDown();
+                    try {
+                        releaseWorkers.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertTrue("all report workers must be occupied before queuing report",
+                    workersEntered.await(2, TimeUnit.SECONDS));
+
+            invokeReportWithUrl(service, endpoint.url());
+            assertTrue("report must be queued behind the blocked workers",
+                    executor.getQueue().size() >= 1);
+
+            controller.destroy();
+            assertTrue("service must be marked destroyed before queued work is released",
+                    field("serviceDestroyed").getBoolean(service));
+            assertFalse("queued report must not have acquired WakeLock before it starts",
+                    lock.isHeld());
+
+            releaseWorkers.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (System.nanoTime() < deadline) {
+                if (lock.isHeld() || endpoint.acceptedSocket != null) break;
+                if (!((AtomicBoolean) field("reportInFlight").get(service)).get()) break;
+                Thread.sleep(10L);
+            }
+            wakeLockReacquiredAfterDestroy = lock.isHeld();
+            requestStartedAfterDestroy = endpoint.acceptedSocket != null;
+        } finally {
+            releaseWorkers.countDown();
+            try {
+                endpoint.close();
+            } finally {
+                if (!field("serviceDestroyed").getBoolean(service)) controller.destroy();
+                if (executor != null) executor.awaitTermination(3, TimeUnit.SECONDS);
+            }
+        }
+        assertFalse("queued report must not reacquire WakeLock after Service destruction",
+                wakeLockReacquiredAfterDestroy);
+        assertFalse("queued report must not start HTTP work after Service destruction",
+                requestStartedAfterDestroy);
+        assertFalse("queued report must clear its in-flight gate after Service destruction",
+                ((AtomicBoolean) field("reportInFlight").get(service)).get());
+    }
+
 }

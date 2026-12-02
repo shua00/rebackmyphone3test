@@ -14,6 +14,7 @@ on:
       - "master"
       - "feature/lan-p2p-v2-only"
       - "test/trackingservice-wifilock-94f7dcda"
+      - "test/trackingservice-wakelock-baseline-3cd9def"
     paths:
       # Android source and build inputs
       - "app/**"
