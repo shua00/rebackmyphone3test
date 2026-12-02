@@ -37,6 +37,13 @@ public class TrackingServiceWifiLockTest {
         }
     }
 
+    // lastAlarmTriggerTime is static in production. Reset it so one test's alarm
+    // cannot suppress another test through the production 2-second debounce.
+    private static void resetAlarmTriggerThrottle() throws Exception {
+        Field throttle = field("lastAlarmTriggerTime");
+        throttle.setLong(null, 0L);
+    }
+
     /**
      * Hold the service's shared WifiLock from a real background worker thread.
      * reportInFlight is set to model sendReport's admission gate: the alarm's
@@ -119,6 +126,7 @@ public class TrackingServiceWifiLockTest {
             stopStartupWorker(service);
             worker = startInFlightWorker(service);
 
+            resetAlarmTriggerThrottle();
             Intent alarm = new Intent(service, TrackingService.class);
             alarm.setAction("ACTION_ALARM_TRIGGER");
             service.onStartCommand(alarm, 0, 1);
@@ -148,6 +156,7 @@ public class TrackingServiceWifiLockTest {
             stopStartupWorker(service);
             firstReport = startInFlightWorker(service);
 
+            resetAlarmTriggerThrottle();
             Intent alarm = new Intent(service, TrackingService.class);
             alarm.setAction("ACTION_ALARM_TRIGGER");
             service.onStartCommand(alarm, 0, 1);
