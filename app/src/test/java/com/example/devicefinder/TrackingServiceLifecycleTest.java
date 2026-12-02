@@ -118,6 +118,32 @@ public class TrackingServiceLifecycleTest {
         }
     }
 
+    public static class FailOnceRegistrationService extends TrackingService {
+        volatile boolean failWifiRegistration;
+        volatile boolean failBatteryRegistration;
+
+        @Override
+        void registerWifiLanNetworkCallback(android.net.ConnectivityManager cm,
+                android.net.NetworkRequest request,
+                android.net.ConnectivityManager.NetworkCallback callback) {
+            if (failWifiRegistration) {
+                failWifiRegistration = false;
+                throw new IllegalStateException("injected Wi-Fi callback registration failure");
+            }
+            super.registerWifiLanNetworkCallback(cm, request, callback);
+        }
+
+        @Override
+        void registerBatteryReceiver(android.content.BroadcastReceiver receiver,
+                android.content.IntentFilter filter) {
+            if (failBatteryRegistration) {
+                failBatteryRegistration = false;
+                throw new IllegalStateException("injected battery receiver registration failure");
+            }
+            super.registerBatteryReceiver(receiver, filter);
+        }
+    }
+
     private static Field declaredField(Object target, String name) throws Exception {
         Class<?> type = target.getClass();
         while (type != null) {
@@ -1183,6 +1209,88 @@ public class TrackingServiceLifecycleTest {
         assertFalse("Service Destroy must unregister the battery receiver",
                 shadowApplication.getRegisteredReceivers().stream()
                         .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == expectedReceiver));
+    }
+
+
+    @Test
+    public void secondNetworkCallbackRegistrationFailureRollsBackFirstAndAllowsRetry()
+            throws Exception {
+        ServiceController<FailOnceRegistrationService> controller =
+                Robolectric.buildService(FailOnceRegistrationService.class).create();
+        FailOnceRegistrationService service = controller.get();
+        android.net.ConnectivityManager connectivityManager =
+                (android.net.ConnectivityManager) service.getSystemService(
+                        android.content.Context.CONNECTIVITY_SERVICE);
+        ShadowConnectivityManager shadow = Shadows.shadowOf(connectivityManager);
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+            service.failWifiRegistration = true;
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            register.invoke(service);
+
+            assertNull("failed pair must clear the default callback field",
+                    field(service, "networkCallback"));
+            assertNull("failed pair must clear the Wi-Fi callback field",
+                    field(service, "wifiLanNetworkCallback"));
+            assertTrue("first platform registration must be rolled back",
+                    shadow.getNetworkCallbacks().isEmpty());
+
+            register.invoke(service);
+            assertNotNull("retry must publish the default callback", field(service, "networkCallback"));
+            assertNotNull("retry must publish the Wi-Fi callback", field(service, "wifiLanNetworkCallback"));
+            assertTrue("retry must register both callbacks",
+                    shadow.getNetworkCallbacks().size() == 2);
+        } finally {
+            controller.destroy();
+        }
+        assertTrue("destroy must unregister callbacks after successful retry",
+                shadow.getNetworkCallbacks().isEmpty());
+    }
+
+    @Test
+    public void batteryReceiverRegistrationFailureClearsStateAndAllowsRetry()
+            throws Exception {
+        ServiceController<FailOnceRegistrationService> controller =
+                Robolectric.buildService(FailOnceRegistrationService.class).create();
+        FailOnceRegistrationService service = controller.get();
+        ShadowApplication shadowApplication = Shadows.shadowOf(service.getApplication());
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+            Object existing = field(service, "batteryMonitor");
+            if (existing != null) {
+                service.unregisterReceiver((android.content.BroadcastReceiver) existing);
+                setField(service, "batteryMonitor", null);
+            }
+            service.failBatteryRegistration = true;
+            Method register = TrackingService.class.getDeclaredMethod("registerBatteryMonitor");
+            register.setAccessible(true);
+            register.invoke(service);
+
+            assertNull("failed registration must not retain an unregistered receiver",
+                    field(service, "batteryMonitor"));
+            assertTrue("failed registration must leave no platform receiver registered",
+                    shadowApplication.getRegisteredReceivers().stream()
+                            .noneMatch(wrapper -> wrapper.getBroadcastReceiver()
+                                    instanceof android.content.BroadcastReceiver));
+
+            register.invoke(service);
+            Object receiver = field(service, "batteryMonitor");
+            assertNotNull("retry must publish a new battery receiver", receiver);
+            assertTrue("retry must register the receiver with the platform",
+                    shadowApplication.getRegisteredReceivers().stream()
+                            .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == receiver));
+        } finally {
+            controller.destroy();
+        }
     }
 
 
