@@ -1179,10 +1179,10 @@ public class TrackingServiceLifecycleTest {
             controller.destroy();
         }
 
+        final Object expectedReceiver = field(service, "batteryMonitor");
         assertFalse("Service Destroy must unregister the battery receiver",
                 shadowApplication.getRegisteredReceivers().stream()
-                        .anyMatch(wrapper -> wrapper.getBroadcastReceiver()
-                                == field(service, "batteryMonitor")));
+                        .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == expectedReceiver));
     }
 
 
