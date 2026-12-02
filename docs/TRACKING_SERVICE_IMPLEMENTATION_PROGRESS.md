@@ -260,3 +260,14 @@
 - Artifact：`app-diagnostic-and-slim-apks`，820,254 bytes，ID `15664691767`。
 - 证据边界：CI证明该顺序调整在现有 Robolectric/构建测试下通过；未证明真实多线程注册-destroy交错、Android平台服务阻塞/异常、OEM行为及现场资源表现。
 - 当前状态：TS-LC-01/02隔离候选自动化验证持续通过；独立审查和真机/OEM验证仍未完成。生产仓库代码未修改，禁止将隔离候选描述为生产已修复。
+
+
+### TS-LC 注册-destroy 并发集成测试首轮结果（2026-12-03）
+
+- 新增测试提交：`77784073164f73392c84598bff3e435eba896b4c`，目标是在实际 `TrackingService.registerNetworkCallback()` 注册流程暂停于第二个平台 Callback 前时，由另一线程触发 Service destroy，验证销毁等待注册门闩释放并最终注销两个 Callback。
+- 首轮 Run `46991195711`（#68）Android 测试编译失败：测试类缺少 `assertEquals` 静态导入。该问题仅为测试代码编译错误。
+- 补充静态导入提交：`c057b5cddfcef1c8fb4f43d2d6c6423e12693c75`。
+- Run `46991777341`（#73）非 Android 7 个 Job 全部成功；Android `testDebugUnitTest` 失败，失败测试为 `serviceDestroyWaitsForInFlightPlatformRegistrationAndThenUnregistersBoth`，断言位置 `TrackingServiceLifecycleTest.java:1373`：销毁线程在100ms等待窗口内已返回，与“注册仍持有门闩时销毁应等待”的预期不符。
+- 当前只确认测试断言失败；尚未确认是 Robolectric ServiceController 的线程调用约束、测试屏障接线问题还是候选生命周期实现问题。不得将该失败简单归类为测试假阳性，也不得据此直接修改生产候选逻辑。
+- 下一步先检查 destroy 线程捕获的异常和 Robolectric 生命周期调用约束，必要时将平台生命周期销毁调度到主线程，同时保留注册线程并发阻塞；之后重跑 Android 单测和完整 CI。
+- 本次并发集成测试尚未通过，因此 TS-LC-01 的真实 Service 注册-destroy 并发覆盖仍未关闭。生产仓库代码未修改。
