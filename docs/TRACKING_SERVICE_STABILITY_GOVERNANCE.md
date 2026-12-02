@@ -118,7 +118,7 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 | TS-DB-04 事务原子性 | 静态未确认事务缺陷；断电/强杀/磁盘失败待注入 | T1/T3 | NO CONFIRMED DEFECT (static audit) |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无容量上限/TTL；两端接收去重表无清理；Peer 历史身份长期保留 | T3 | CONFIRMED (static audit) |
 | TS-DB-06 存储压力验证 | Android Robolectric 隔离 CI 通过；Python DB 与设备级长期运行未验收 | T3 | VERIFIED (isolated automated CI, Android only) |
-| TS-DB-07 清理策略设计 | 先完成调用链、UI/history、去重和 Peer 身份边界，再决定最小清理方案 | T3 | IN_PROGRESS (read-only audit/design) |
+| TS-DB-07 清理策略设计 | 已完成 Android/Python 第一轮调用链审计；待统一重试/重放上限、Outbox 容量/保留期限、Inbox 去重墓碑和 Peer 身份策略 | T3 | IN_PROGRESS (read-only audit/design) |
 
 **专项执行顺序：** 先完成 TS-DB-07 只读调用链/产品语义审计与策略比较；再在测试仓库隔离分支实现压力/回归验证；只有验证和独立审查通过且获得单独授权后，才考虑同步生产。当前不得直接在生产加入自动清理、VACUUM 或新的常驻任务。
 
