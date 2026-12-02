@@ -3,6 +3,8 @@ package com.example.devicefinder;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
+import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowConnectivityManager;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
@@ -1107,6 +1109,45 @@ public class TrackingServiceLifecycleTest {
                 field(service, "singleLocationTimeoutHandler"));
         assertNull("destroy must clear the one-shot timeout Runnable",
                 field(service, "singleLocationTimeoutRunnable"));
+    }
+
+    @Test
+    public void networkCallbackPairUsesPlatformRegistrationAndIsUnregisteredOnDestroy()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        android.net.ConnectivityManager connectivityManager =
+                (android.net.ConnectivityManager) service.getSystemService(
+                        android.content.Context.CONNECTIVITY_SERVICE);
+        ShadowConnectivityManager shadow = Shadows.shadowOf(connectivityManager);
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            register.invoke(service);
+
+            Object defaultCallback = field(service, "networkCallback");
+            Object wifiCallback = field(service, "wifiLanNetworkCallback");
+            assertNotNull("default-network callback must be published", defaultCallback);
+            assertNotNull("Wi-Fi LAN callback must be published", wifiCallback);
+            assertTrue("default-network callback must be registered with ConnectivityManager",
+                    shadow.getNetworkCallbacks().contains(defaultCallback));
+            assertTrue("Wi-Fi LAN callback must be registered with ConnectivityManager",
+                    shadow.getNetworkCallbacks().contains(wifiCallback));
+            assertTrue("both observers must be registered as one pair",
+                    shadow.getNetworkCallbacks().size() == 2);
+        } finally {
+            controller.destroy();
+        }
+
+        assertTrue("Service Destroy must unregister both platform callbacks",
+                shadow.getNetworkCallbacks().isEmpty());
     }
 
 }
