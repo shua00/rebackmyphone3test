@@ -190,8 +190,8 @@
   - 尚未对电池 Receiver 注册失败、定位成功回调与 60 秒超时竞争分别做独立故障注入。
   - Robolectric/CI 不等于真机、OEM ROM、后台限制或真实网络验收。
   - 当前测试证明单次定位在途资源的合并与销毁字段清理，不证明所有平台回调时序。
-- **状态**：隔离候选代码与现有自动化 CI 通过；生命周期专题仍需补齐 NetworkCallback/Receiver 的入口级测试和独立审查。不得标记为生产已修复。
-- **下一步**：评估最小的 NetworkCallback/Receiver Robolectric 测试 seam；完成专项回归后统一更新风险台账。生产同步必须另行取得明确授权。
+- **状态**：隔离候选代码与自动化 CI 通过；NetworkCallback、Battery Receiver 已有平台注册/注销及销毁后拒绝重注册的 Robolectric 入口级覆盖。注册失败故障注入、定位成功/超时竞争和独立审查仍未完成。不得标记为生产已修复。
+- **下一步**：优先补第二个 NetworkCallback 注册失败回滚、电池 Receiver 注册失败，以及单次定位成功回调与 60 秒超时竞争测试；完成后进行独立审查。生产同步必须另行取得明确授权。
 
 
 ### TS-LC 补充边界复核
@@ -206,4 +206,17 @@
 - 通过 Robolectric `ShadowConnectivityManager` 检查 TrackingService 实际注册的默认网络回调与 Wi-Fi LAN 回调均进入平台回调集合，Service destroy 后两者均注销。
 - CI Run `46980004316`（#58）：8/8 Jobs 成功；Python 619 tests（1 skipped），Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Windows Socket Binding、Android `:app:testDebugUnitTest`、Debug APK、Slim Release APK 均通过。
 - Artifact：`app-diagnostic-and-slim-apks`，820,021 bytes，ID `15659391620`。
-- 仍未覆盖：第二个 NetworkCallback 注册失败时的故障注入、电池 Receiver 的平台级注册/注销验证、定位成功与 60 秒超时竞争、真实设备/OEM 行为。
+- 已覆盖：NetworkCallback 双回调正常注册/销毁注销；Battery Receiver 正常注册/销毁注销；销毁后实际注册入口拒绝重注册。
+- 仍未覆盖：第二个 NetworkCallback 注册失败回滚的故障注入、电池 Receiver 注册失败故障注入、定位成功与 60 秒超时竞争、真实设备/OEM 行为。
+
+
+### TS-LC 注册入口销毁后拒绝重注册回归（2026-12-03）
+
+- 新增测试：`TrackingServiceLifecycleTest.actualRegistrationEntrypointsRejectCallsAfterServiceDestroy`。
+- 测试先通过 TrackingService 实际入口注册 NetworkCallback 成对观察器和 Battery Receiver，再销毁 Service；随后再次调用 `registerNetworkCallback()`、`registerBatteryMonitor()`、`startLocationUpdates()`、`requestSingleLocationAndReport()`。
+- 断言：Service 实际 `ServiceRegistrationGate` 已关闭；两个平台 NetworkCallback 未重新注册；Battery Receiver 未重新注册；单次定位 Listener/timeout Handler/timeout Runnable 未重新创建。
+- 测试修订过程曾出现 Java checked-exception lambda 编译错误（Run `46981660567`、`46981733238`、`46982004523` 的 Android build 失败）；均为测试断言编译问题，已将反射结果先捕获到局部变量。未修改生产代码逻辑。
+- 最终提交：`081394a4b21ed9d28c71f25a3832eeab3d0791f4`。
+- 最终 CI Run `46982332551`（#63）：8/8 Jobs 成功；Python、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Windows Socket Binding、Android 单元测试与 APK 构建/上传全部通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,036 bytes，ID `15661360964`。
+- 本测试只证明正常注册后销毁，以及销毁后入口拒绝再次注册；不证明注册过程与销毁真正并发交错时的 Android 平台行为，也不覆盖平台注册失败注入。
