@@ -30,8 +30,8 @@
 
 | ID | 风险主题 | 初始风险 | 当前证据 | 状态 | 建议处理顺序 |
 |---|---|---|---|---|---|
-| TS-LC-01 | NetworkCallback/Receiver/LocationListener 注册与 Service 销毁竞态 | 高 | E1（历史静态审计） | NEEDS_REVALIDATION | T1 |
-| TS-LC-02 | 临时 LocationListener 未纳入统一销毁清理 | 中 | E1 | NEEDS_REVALIDATION | T1 |
+| TS-LC-01 | NetworkCallback/Receiver/LocationListener 注册与 Service 销毁竞态 | 高 | E2：候选代码用 ServiceRegistrationGate 串行化默认网络/Wi-Fi NetworkCallback、电池 Receiver、持续定位及单次定位入口；成对 NetworkCallback 失败回滚保留。E3 目前仅验证通用门闩语义，未对 Android 注册 API 做故障注入 | IMPLEMENTED (isolated candidate; Android API integration tests pending) | T1 |
+| TS-LC-02 | 临时 LocationListener 未纳入统一销毁清理 | 中 | E2：单次 Listener/timeout Handler/Runnable 由 Service 持有，成功/超时/销毁路径清理；发现多入口重复触发可覆盖旧资源引用，隔离候选增加在途请求合并保护。E3：Run 46978812786 的 Robolectric Lifecycle 测试验证重复触发保留同一资源引用、destroy 后字段清空 | VERIFIED (isolated automated CI; success/timeout race and device validation pending) | T1 |
 | TS-DB-01 | Store 关闭等待是否遗漏 reportExecutor 数据库写入 | 低（仅保留动态边界核验） | E2：检查 sendReport()/flushPendingReports() 及 TrackingService 内 Store 直接引用，未发现 reportExecutor 报告路径访问 LanChatStore | NO CONFIRMED DEFECT (static audit)；DB-LC-01 监听线程退出/Store 关闭边界仍待动态验证 | T1/T3 |
 | TS-DB-02 | Service 销毁与延迟任务重新入队/执行器关闭竞态 | 低（动态边界待验证） | E2：核对销毁顺序、Scheduler/执行器关闭、各类任务拒绝处理及 Fragment ACK 提交拒绝后的状态清理 | NO CONFIRMED DEFECT (static audit)；Handler postDelayed 检查与提交之间窗口待动态验证 | T1 |
 | TS-DB-03 | Store 引用发布/清空、旧新 Service helper 交叠及 Listener 退出边界 | 中（边界待验证） | E2：lanChatStore 为 volatile；LAN DB 执行器/Scheduler drain 后清空引用并 close；reportExecutor 无直接 Store 引用 | NO CONFIRMED DEFECT (static audit)；DB-LC-01 listener thread join 超时后是否仍处于同步 DB 操作待动态验证 | T1 |
