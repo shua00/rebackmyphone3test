@@ -1219,8 +1219,9 @@ public class TrackingServiceLifecycleTest {
             assertNotNull(wifiCallback);
             assertNotNull(batteryReceiver);
             assertTrue(shadowConnectivity.getNetworkCallbacks().size() == 2);
+            final Object expectedBatteryReceiver = batteryReceiver;
             assertTrue(shadowApplication.getRegisteredReceivers().stream()
-                    .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == batteryReceiver));
+                    .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == expectedBatteryReceiver));
         } finally {
             controller.destroy();
         }
@@ -1243,10 +1244,10 @@ public class TrackingServiceLifecycleTest {
 
         assertTrue("post-destroy calls must not re-register either platform callback",
                 shadowConnectivity.getNetworkCallbacks().isEmpty());
+        final Object expectedBatteryReceiver = field(service, "batteryMonitor");
         assertFalse("post-destroy calls must not re-register the battery receiver",
                 shadowApplication.getRegisteredReceivers().stream()
-                        .anyMatch(wrapper -> wrapper.getBroadcastReceiver()
-                                == field(service, "batteryMonitor")));
+                        .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == expectedBatteryReceiver));
         assertNull("post-destroy locate-once call must not publish a Listener",
                 field(service, "singleLocationListener"));
         assertNull("post-destroy locate-once call must not publish a timeout Handler",
