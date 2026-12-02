@@ -237,6 +237,18 @@ public class TrackingServiceWifiLockTest {
         sendReport.invoke(service, false, true, url);
     }
 
+
+    private static void invokeReportUsingConfiguredServer(TrackingService service, String url)
+            throws Exception {
+        service.getSharedPreferences("device_finder_prefs", Context.MODE_PRIVATE)
+                .edit().putString("saved_server_url", url).commit();
+        field("lastReportTime").setLong(null, 0L);
+        Method sendReport = TrackingService.class.getDeclaredMethod(
+                "sendReport", boolean.class, boolean.class);
+        sendReport.setAccessible(true);
+        sendReport.invoke(service, false, true);
+    }
+
     private static void awaitReportFinished(TrackingService service) throws Exception {
         AtomicBoolean inFlight = (AtomicBoolean) field("reportInFlight").get(service);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
@@ -292,7 +304,7 @@ public class TrackingServiceWifiLockTest {
                 200, "{\"config\":{\"enable_wifi_lock\":false}}")) {
             stopStartupWorker(service);
             WifiManager.WifiLock lock = installServiceWifiLock(service);
-            invokeReportWithUrl(service, endpoint.url());
+            invokeReportUsingConfiguredServer(service, endpoint.url());
 
             endpoint.awaitRequest();
             assertTrue("report must hold WifiLock before receiving remote configuration",
