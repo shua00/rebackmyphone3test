@@ -124,6 +124,8 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 
 数据库治理必须保持以下不变量：Pending Outbox 不删除；Inbox 去重与 ACK 恢复不被破坏；Peer 身份不与短期 route lease 混为一谈；清理任务低优先级、分批、可中断，不阻塞 LAN 快速路径；保留期限由产品语义决定，不得把 Outbox 7 天 TTL 泛化到 Inbox/Peer。
 
+TS-DB-07 当前只读审计与候选策略详见 [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。
+
 ## 7. 每批任务的工程流程
 
 ### 开始前
