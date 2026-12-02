@@ -16,6 +16,9 @@ FIRST_DISCOVERY_WINDOW_MS = 10_000
 MAX_PEER_ID_BYTES = 128
 MAX_DATAGRAM_BYTES = 1200
 MAX_OUTBOX_TARGET_ATTEMPTS = 8
+MAX_PENDING_MESSAGES = 200
+MAX_PENDING_BODY_BYTES = 8 * 1024 * 1024
+OUTBOX_MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 OUTBOX_RETRY_RECOVERY_COOLDOWN_MS = 60_000
 
 
@@ -443,6 +446,83 @@ def validate_incoming_message_claim(conn, insert_rowcount, receiver_scope,
     return False
 
 
+
+def _safe_outbox_expiry_ms(created_at_ms, fallback_now_ms=None):
+    """Match Android's seven-day Outbox expiry calculation, including missing timestamps."""
+    base = int(created_at_ms or 0)
+    if base <= 0:
+        base = int(fallback_now_ms if fallback_now_ms is not None else time.time() * 1000)
+    return min((1 << 63) - 1, base + OUTBOX_MESSAGE_TTL_MS)
+
+
+def _ensure_outbox_retention_columns(conn, now_ms=None):
+    """Additive migration for bounded Outbox capacity and seven-day pending TTL."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(lan_outbox)")}
+    added_expiry_column = "expires_at_ms" not in columns
+    if added_expiry_column:
+        conn.execute("ALTER TABLE lan_outbox ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0")
+    if "terminal_reason" not in columns:
+        conn.execute("ALTER TABLE lan_outbox ADD COLUMN terminal_reason TEXT NOT NULL DEFAULT ''")
+    if added_expiry_column:
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        conn.execute("""UPDATE lan_outbox SET expires_at_ms=CASE
+            WHEN created_at_ms>0 THEN MIN(?, created_at_ms + ?)
+            ELSE MIN(?, ? + ?) END""",
+            ((1 << 63) - 1, OUTBOX_MESSAGE_TTL_MS,
+             (1 << 63) - 1, now, OUTBOX_MESSAGE_TTL_MS))
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_lan_outbox_expiry_state "
+                 "ON lan_outbox(expires_at_ms,state)")
+
+
+def _expire_outbox_messages(conn, now_ms):
+    """Mark elapsed nonterminal rows expired without deleting message or recipient history."""
+    cur = conn.execute("""UPDATE lan_outbox
+        SET state='expired',terminal_reason='ttl'
+        WHERE state NOT IN ('delivered','expired')
+          AND expires_at_ms>0 AND expires_at_ms<=?""", (int(now_ms),))
+    return int(cur.rowcount or 0)
+
+
+def expire_outbox_messages(db_path, now_ms=None):
+    """Lazily expire elapsed pending rows; retain their payload and recipient ledger."""
+    if not db_path:
+        return 0
+    conn = None
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        conn.execute("PRAGMA busy_timeout=10000")
+        _ensure_outbox_retention_columns(conn, now)
+        conn.commit()  # Schema migration is separate from the expiry update transaction.
+        conn.execute("BEGIN IMMEDIATE")
+        changed = _expire_outbox_messages(conn, now)
+        conn.commit()
+        return changed
+    except Exception as exc:
+        if conn is not None:
+            _safe_rollback(conn)
+        raise LanP2PStorageError("failed to expire elapsed LAN Outbox rows") from exc
+    finally:
+        if conn is not None:
+            _safe_close(conn)
+
+
+def _has_outbox_capacity(conn, body, now_ms):
+    """Enforce Android-compatible pending row and UTF-8 body bounds in the insert transaction."""
+    if body is None:
+        return False
+    incoming_bytes = len(str(body).encode("utf-8", errors="strict"))
+    if incoming_bytes > MAX_PENDING_BODY_BYTES:
+        return False
+    _expire_outbox_messages(conn, now_ms)
+    row = conn.execute("""SELECT COUNT(*),COALESCE(SUM(LENGTH(CAST(body AS BLOB))),0)
+        FROM lan_outbox WHERE state NOT IN ('delivered','expired')""").fetchone()
+    if row is None:
+        return False
+    count, used_bytes = int(row[0] or 0), int(row[1] or 0)
+    return count < MAX_PENDING_MESSAGES and used_bytes <= MAX_PENDING_BODY_BYTES - incoming_bytes
+
+
 def persist_outgoing_message(db_path, sender_scope, sender_peer_id, message_id,
                              body, target_peer_ids, created_at_ms=None):
     """Atomically persist a Python-originated chat message and its fixed recipient snapshot."""
@@ -465,7 +545,9 @@ def persist_outgoing_message(db_path, sender_scope, sender_peer_id, message_id,
             created_at_ms INTEGER NOT NULL,
             protocol_version INTEGER NOT NULL DEFAULT 2,
             state TEXT NOT NULL DEFAULT 'discovery_pending',
-            delivery_deadline_ms INTEGER NOT NULL DEFAULT 0
+            delivery_deadline_ms INTEGER NOT NULL DEFAULT 0,
+            expires_at_ms INTEGER NOT NULL DEFAULT 0,
+            terminal_reason TEXT NOT NULL DEFAULT ''
         )""")
         conn.execute("""CREATE TABLE IF NOT EXISTS lan_outbox_targets (
             message_id TEXT NOT NULL,
@@ -493,7 +575,10 @@ def persist_outgoing_message(db_path, sender_scope, sender_peer_id, message_id,
             conn.execute("ALTER TABLE lan_outbox_targets ADD COLUMN fragment_count INTEGER NOT NULL DEFAULT 0")
         if "fragment_ack_bitmap" not in target_columns:
             conn.execute("ALTER TABLE lan_outbox_targets ADD COLUMN fragment_ack_bitmap TEXT NOT NULL DEFAULT ''")
+        _ensure_outbox_retention_columns(conn, persisted_at_ms)
+        conn.commit()  # Persist additive schema/backfill before opening the message transaction.
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, persisted_at_ms)
         existing = conn.execute(
             "SELECT sender_scope,sender_peer_id,body FROM lan_outbox WHERE message_id=?",
             (message_id,)
@@ -510,15 +595,23 @@ def persist_outgoing_message(db_path, sender_scope, sender_peer_id, message_id,
             conn.commit()
             return True
 
+        if not _has_outbox_capacity(conn, str(body), persisted_at_ms):
+            _safe_rollback(conn)
+            return False
         # Empty-recipient discovery starts only when a real UDP dispatch begins.
         # A queued message with no ready socket must not burn its discovery window.
         discovery_deadline_ms = 0
+        # TTL starts when this endpoint first durably queues the message; created_at_ms
+        # remains the protocol/UI timestamp and may be supplied by an upstream sender.
+        expires_at_ms = _safe_outbox_expiry_ms(persisted_at_ms, persisted_at_ms)
+        initial_state = "pending" if targets else "discovery_pending"
         conn.execute("""INSERT INTO lan_outbox
             (message_id,sender_scope,sender_peer_id,message_type,body,created_at_ms,
-             protocol_version,state,delivery_deadline_ms)
-            VALUES(?,?,?,'chat',?,?,2,?,?)""",
+             protocol_version,state,delivery_deadline_ms,expires_at_ms,terminal_reason)
+            VALUES(?,?,?,'chat',?,?,2,?,?,?,?)""",
             (message_id, sender_scope, sender_peer_id, str(body), now_ms,
-             "pending" if targets else "discovery_pending", discovery_deadline_ms))
+             initial_state, discovery_deadline_ms, expires_at_ms,
+             "ttl" if initial_state == "expired" else ""))
         for peer_id in targets:
             conn.execute("""INSERT INTO lan_outbox_targets
                 (message_id,peer_id,status) VALUES(?,?,'pending')""", (message_id, peer_id))
@@ -543,7 +636,9 @@ def ensure_outbox_retry_schema(db_path):
             body TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
             protocol_version INTEGER NOT NULL DEFAULT 2,
             state TEXT NOT NULL DEFAULT 'discovery_pending',
-            delivery_deadline_ms INTEGER NOT NULL DEFAULT 0)""")
+            delivery_deadline_ms INTEGER NOT NULL DEFAULT 0,
+            expires_at_ms INTEGER NOT NULL DEFAULT 0,
+            terminal_reason TEXT NOT NULL DEFAULT '')""")
         conn.execute("""CREATE TABLE IF NOT EXISTS lan_outbox_targets (
             message_id TEXT NOT NULL, peer_id TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -575,6 +670,8 @@ def ensure_outbox_retry_schema(db_path):
         for column, declaration in migrations.items():
             if column not in columns:
                 conn.execute("ALTER TABLE lan_outbox_targets ADD COLUMN " + column + " " + declaration)
+        _ensure_outbox_retention_columns(conn)
+        _expire_outbox_messages(conn, int(time.time() * 1000))
         # The retry worker scans by recipient and due time once per second; keep it indexed.
         conn.execute("CREATE INDEX IF NOT EXISTS idx_lan_outbox_targets_retry "
                      "ON lan_outbox_targets(peer_id,status,attempt_count,last_attempt_at)")
@@ -601,6 +698,7 @@ def prepare_outgoing_peer_recovery(db_path, sender_scope, peer_id, now_ms=None):
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, now)
         cur = conn.execute("""UPDATE lan_outbox_targets
             SET attempt_count=CASE WHEN attempt_count>=? THEN 0 ELSE attempt_count END,
                 last_attempt_at=CASE WHEN attempt_count>=? THEN 0 ELSE last_attempt_at END,
@@ -656,6 +754,8 @@ def list_due_outgoing_peers(db_path, sender_scope, limit=500, now_ms=None):
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
+        _expire_outbox_messages(conn, now)
+        conn.commit()
         rows = conn.execute("""SELECT DISTINCT t.peer_id
             FROM lan_outbox o
             JOIN lan_outbox_targets t ON t.message_id=o.message_id
@@ -746,6 +846,7 @@ def acknowledge_outgoing_message(db_path, sender_scope, message_id, peer_id):
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
         row = conn.execute("SELECT state FROM lan_outbox WHERE sender_scope=? AND message_id=?",
                            (sender_scope, message_id)).fetchone()
         # Expired is terminal. A delayed ACK must not mutate target rows or
@@ -838,6 +939,7 @@ def load_pending_outgoing_for_peer(db_path, sender_scope, peer_id, limit=10):
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
         now_ms = int(time.time() * 1000)
+        _expire_outbox_messages(conn, now_ms)
         _finalize_expired_discovery_windows(conn, sender_scope, now_ms)
         conn.commit()
         rows = conn.execute("""SELECT o.message_id,o.sender_peer_id,o.body,o.created_at_ms,
@@ -928,10 +1030,11 @@ def record_outgoing_fragment_ack(db_path, sender_scope, message_id, peer_id,
         conn.execute("PRAGMA busy_timeout=10000")
         ensure_outbox_retry_schema(db_path)
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, now)
         message = conn.execute("""SELECT body,state,delivery_deadline_ms
             FROM lan_outbox WHERE sender_scope=? AND message_id=?""",
             (sender_scope, message_id)).fetchone()
-        if message is None:
+        if message is None or message[1] == "expired":
             _safe_rollback(conn)
             return None
         body, state, deadline = message
@@ -997,6 +1100,8 @@ def load_outgoing_message(db_path, sender_scope, message_id):
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
+        conn.commit()
         row = conn.execute("""SELECT body,created_at_ms,state FROM lan_outbox
             WHERE sender_scope=? AND message_id=?""",
             (sender_scope, message_id)).fetchone()
@@ -1018,9 +1123,13 @@ def load_outgoing_fragment_ack_bitmap(db_path, message_id, peer_id):
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
-        row = conn.execute("""SELECT fragment_count,fragment_ack_bitmap
-            FROM lan_outbox_targets WHERE message_id=? AND peer_id=?""",
+        _expire_outbox_messages(conn, int(time.time() * 1000))
+        row = conn.execute("""SELECT t.fragment_count,t.fragment_ack_bitmap
+            FROM lan_outbox_targets t JOIN lan_outbox o ON o.message_id=t.message_id
+            WHERE t.message_id=? AND t.peer_id=?
+              AND o.state NOT IN ('delivered','expired','waiting_peers')""",
             (message_id, peer_id)).fetchone()
+        conn.commit()
         if row is None:
             return None
         count, bitmap = int(row[0] or 0), row[1] or ""
@@ -1202,6 +1311,8 @@ def mark_outgoing_attempt(db_path, message_id, peer_id, endpoint_ip, endpoint_po
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, now_ms)
         endpoint = str(endpoint_ip) + ":" + str(endpoint_port)
         cur = conn.execute("""UPDATE lan_outbox_targets SET status='sent',
             attempt_count=attempt_count+1,last_attempt_at=?,last_endpoint=?,
@@ -1279,6 +1390,7 @@ def add_discovery_target(db_path, sender_scope, message_id, peer_id):
     try:
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
         row = conn.execute("SELECT state,delivery_deadline_ms FROM lan_outbox "
                            "WHERE sender_scope=? AND message_id=?",
                            (sender_scope, message_id)).fetchone()
@@ -1532,6 +1644,7 @@ def begin_outgoing_discovery_window(db_path, sender_scope, message_id,
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
         row = conn.execute(
             "SELECT state,delivery_deadline_ms FROM lan_outbox "
             "WHERE sender_scope=? AND message_id=?",
@@ -1575,6 +1688,7 @@ def _reset_unsent_discovery_window(db_path, sender_scope, message_id):
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("BEGIN IMMEDIATE")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
         row = conn.execute(
             "SELECT state,delivery_deadline_ms FROM lan_outbox "
             "WHERE sender_scope=? AND message_id=?",
@@ -1688,6 +1802,8 @@ def load_active_pending_targets(db_path, sender_scope, message_id, limit=500):
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
+        conn.commit()
         rows = conn.execute("""SELECT t.peer_id,p.endpoint_ip,p.endpoint_port
             FROM lan_outbox o
             JOIN lan_outbox_targets t ON t.message_id=o.message_id
@@ -1717,6 +1833,8 @@ def load_pending_fixed_targets(db_path, sender_scope, message_id, limit=500):
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA busy_timeout=10000")
+        _expire_outbox_messages(conn, int(time.time() * 1000))
+        conn.commit()
         rows = conn.execute("""SELECT t.peer_id,COALESCE(p.endpoint_ip,''),COALESCE(p.endpoint_port,0),
                     COALESCE(p.status,'unknown')
             FROM lan_outbox o

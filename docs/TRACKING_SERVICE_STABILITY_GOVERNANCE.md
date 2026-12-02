@@ -3,7 +3,7 @@
 > 建立日期：2026-12-01  
 > 适用范围：Android 端 TrackingService 及其协调的基础运行能力；适用于当前功能和未来扩展  
 > 文档性质：专题治理总纲、长期架构约束与分阶段路线  
-> 当前状态：治理总纲持续维护；TS-RES-01/02 已按各自授权完成指定生产修复；TS-DB-01～04 静态审计完成、TS-DB-06 隔离 CI 通过、TS-DB-05 增长风险确认；TS-DB-07 只读策略设计进行中，未授权生产清理代码  
+> 当前状态：治理总纲持续维护；TS-RES-01/02 已按各自授权完成指定生产修复；TS-DB-01～04 静态审计完成、TS-DB-06 Android 隔离 CI 通过、TS-DB-05 跨端增长风险确认；TS-DB-07 Python Outbox 候选隔离 CI 通过，其他保留策略仍进行中，未授权生产清理代码  
 > 当前代码基线：分支 `feature/lan-p2p-v2-only`，HEAD `684d65c66b02847b0368051bcda628becfb89419`  
 > 当前目标文件：`app/src/main/java/com/example/devicefinder/TrackingService.java`，Blob SHA `8be30a62c67033284ff141fd04ce508866f11101`，11,161 行（按换行分割计数）
 
@@ -118,9 +118,9 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 | TS-DB-04 事务原子性 | 静态未确认事务缺陷；断电/强杀/磁盘失败待注入 | T1/T3 | NO CONFIRMED DEFECT (static audit) |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无容量上限/TTL；两端接收去重表无清理；Peer 历史身份长期保留 | T3 | CONFIRMED (static audit) |
 | TS-DB-06 存储压力验证 | Android Robolectric 隔离 CI 通过；Python DB 与设备级长期运行未验收 | T3 | VERIFIED (isolated automated CI, Android only) |
-| TS-DB-07 清理策略设计 | 已完成 Android/Python 第一轮调用链审计；待统一重试/重放上限、Outbox 容量/保留期限、Inbox 去重墓碑和 Peer 身份策略 | T3 | IN_PROGRESS (read-only audit/design) |
+| TS-DB-07 清理策略设计 | Python Outbox 200 条/8 MiB/7 天 TTL 候选隔离 CI Run 46854295168 通过；Android/Python 接收端均未强制 created_at 年龄上限，旧生产 Python sender 无 TTL，7 天不能直接作为 Inbox 墓碑删除期 | T3 | IN_PROGRESS (Outbox candidate verified; receiver replay horizon/tombstone policy pending) |
 
-**专项执行顺序：** 先完成 TS-DB-07 只读调用链/产品语义审计与策略比较；再在测试仓库隔离分支实现压力/回归验证；只有验证和独立审查通过且获得单独授权后，才考虑同步生产。当前不得直接在生产加入自动清理、VACUUM 或新的常驻任务。
+**专项执行顺序：** Python Outbox 200 条/8 MiB/7 天 TTL 候选已在测试仓库隔离分支完成自动化验证；只读审计确认两端接收器目前不执行消息年龄拒收，且旧生产 Python sender 无 TTL，因此不得直接把 7 天作为 Inbox 墓碑删除期限。下一步先决定接收端最大消息年龄、旧版 sender 兼容窗口和时钟偏差安全余量，再设计并验证正文/去重墓碑分离、终态 Outbox 保留和 Peer 身份策略。任何更广泛实现均须先在测试仓库隔离验证、独立审查并获得单独授权；当前不得直接在生产加入自动清理、VACUUM 或新的常驻任务。
 
 数据库治理必须保持以下不变量：Pending Outbox 不删除；Inbox 去重与 ACK 恢复不被破坏；Peer 身份不与短期 route lease 混为一谈；清理任务低优先级、分批、可中断，不阻塞 LAN 快速路径；保留期限由产品语义决定，不得把 Outbox 7 天 TTL 泛化到 Inbox/Peer。
 

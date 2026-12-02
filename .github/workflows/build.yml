@@ -18,6 +18,7 @@ on:
       - "test/trackingservice-wakelock-ts-res02-fix"
       - "test/trackingservice-ts-test-01"
       - "test/ts-db-06-storage-pressure"
+      - "test/ts-db-07-python-outbox-bounds"
     paths:
       # Android source and build inputs
       - "app/**"
