@@ -1,5 +1,6 @@
 package com.example.devicefinder.diagnostics;
 
+import org.junit.Before;
 import org.junit.Test;
 import java.io.IOException;
 import java.util.Arrays;
@@ -9,10 +10,23 @@ import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class DiagnosticExecutorTest {
+    // Timed-out probes may finish asynchronously after execute() returns. Wait for
+    // the process-wide worker slot before each test so method order cannot leak
+    // transient WORKER_BUSY results into otherwise independent cases.
+    @Before public void awaitPreviousProbeWorkerDrain() throws Exception {
+        java.lang.reflect.Field field =
+                DiagnosticExecutor.class.getDeclaredField("PROBE_WORKER_SLOT");
+        field.setAccessible(true);
+        Semaphore slot = (Semaphore) field.get(null);
+        assertTrue("previous diagnostic Probe worker did not release its slot",
+                slot.tryAcquire(2, TimeUnit.SECONDS));
+        slot.release();
+    }
     private DiagnosticRun.Metadata metadata() {
         return DiagnosticRun.Metadata.create(1000, "1.0", "abc123",
                 "TestDevice", 34, "wifi", "SECURE", "sender");
