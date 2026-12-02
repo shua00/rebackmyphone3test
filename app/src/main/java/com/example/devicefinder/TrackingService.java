@@ -4809,10 +4809,11 @@ public class TrackingService extends Service implements LocationListener {
         registrationGate.runIfOpen(this::registerNetworkCallbackWhileOpen);
     }
 
-    // Narrow seam allows deterministic injection of the second observer registration failure.
-    void registerWifiLanNetworkCallback(ConnectivityManager cm,
-            android.net.NetworkRequest request, ConnectivityManager.NetworkCallback callback) {
-        cm.registerNetworkCallback(request, callback);
+    // Narrow pre-registration seam allows deterministic platform failure injection.
+    void beforeWifiLanNetworkCallbackRegistration(ConnectivityManager cm,
+            android.net.NetworkRequest wifiRequest,
+            ConnectivityManager.NetworkCallback wifiLanNetworkCallback) {
+        // Production path intentionally performs the platform registration below.
     }
 
     private void registerNetworkCallbackWhileOpen() {
@@ -4900,7 +4901,8 @@ public class TrackingService extends Service implements LocationListener {
                 android.net.NetworkRequest wifiRequest = new android.net.NetworkRequest.Builder()
                         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                         .build();
-                registerWifiLanNetworkCallback(cm, wifiRequest, wifiLanNetworkCallback);
+                beforeWifiLanNetworkCallbackRegistration(cm, wifiRequest, wifiLanNetworkCallback);
+                cm.registerNetworkCallback(wifiRequest, wifiLanNetworkCallback);
             }
         } catch (Exception e) {
             // Roll back the other observer too if either half of the pair failed.
