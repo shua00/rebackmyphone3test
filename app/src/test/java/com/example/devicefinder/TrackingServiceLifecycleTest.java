@@ -1256,4 +1256,63 @@ public class TrackingServiceLifecycleTest {
                 field(service, "singleLocationTimeoutRunnable"));
     }
 
+
+    @Test
+    public void locateOnceSuccessAndTimeoutCallbacksAreIdempotentInEitherOrder() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+            if (field(service, "locationManager") == null) {
+                setField(service, "locationManager",
+                        service.getSystemService(android.content.Context.LOCATION_SERVICE));
+            }
+            // Keep this test focused on the one-shot state machine, not report I/O.
+            ((java.util.concurrent.atomic.AtomicBoolean) field(service, "reportInFlight")).set(true);
+
+            Method request = TrackingService.class.getDeclaredMethod(
+                    "requestSingleLocationAndReport");
+            request.setAccessible(true);
+
+            // Success wins: a subsequently delivered/stale timeout must be a no-op.
+            request.invoke(service);
+            Object successListener = field(service, "singleLocationListener");
+            Object successTimeout = field(service, "singleLocationTimeoutRunnable");
+            assertNotNull(successListener);
+            assertNotNull(successTimeout);
+            successListener.getClass().getMethod("onLocationChanged",
+                    android.location.Location.class).invoke(successListener, new Object[]{null});
+            ((Runnable) successTimeout).run();
+            assertNull("success must retire the active Listener",
+                    field(service, "singleLocationListener"));
+            assertNull("success must retire the timeout Handler",
+                    field(service, "singleLocationTimeoutHandler"));
+            assertNull("success must retire the timeout Runnable",
+                    field(service, "singleLocationTimeoutRunnable"));
+
+            // Timeout wins: a subsequently delivered/stale location callback must be a no-op.
+            request.invoke(service);
+            Object timeoutListener = field(service, "singleLocationListener");
+            Object timeoutRunnable = field(service, "singleLocationTimeoutRunnable");
+            assertNotNull(timeoutListener);
+            assertNotNull(timeoutRunnable);
+            ((Runnable) timeoutRunnable).run();
+            timeoutListener.getClass().getMethod("onLocationChanged",
+                    android.location.Location.class).invoke(timeoutListener, new Object[]{null});
+            assertNull("timeout must retire the active Listener",
+                    field(service, "singleLocationListener"));
+            assertNull("timeout must retire the timeout Handler",
+                    field(service, "singleLocationTimeoutHandler"));
+            assertNull("timeout must retire the timeout Runnable",
+                    field(service, "singleLocationTimeoutRunnable"));
+        } finally {
+            controller.destroy();
+        }
+    }
+
 }
