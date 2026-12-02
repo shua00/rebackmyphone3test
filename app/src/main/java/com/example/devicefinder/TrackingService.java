@@ -2208,10 +2208,16 @@ public class TrackingService extends Service implements LocationListener {
         };
         try {
             IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            registerReceiver(batteryMonitor, filter);
+            registerBatteryReceiver(batteryMonitor, filter);
         } catch (Exception e) {
+            batteryMonitor = null;
             FileLogger.log(this, "BATTERY", "❌ 注册电池监听失败: " + e.getMessage());
         }
+    }
+
+    // Narrow registration seam keeps platform failure handling testable without a worker or mock dependency.
+    void registerBatteryReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        registerReceiver(receiver, filter);
     }
 
     private void sendLowBatterySms(int percent) {
@@ -4803,6 +4809,12 @@ public class TrackingService extends Service implements LocationListener {
         registrationGate.runIfOpen(this::registerNetworkCallbackWhileOpen);
     }
 
+    // Narrow seam allows deterministic injection of the second observer registration failure.
+    void registerWifiLanNetworkCallback(ConnectivityManager cm,
+            android.net.NetworkRequest request, ConnectivityManager.NetworkCallback callback) {
+        cm.registerNetworkCallback(request, callback);
+    }
+
     private void registerNetworkCallbackWhileOpen() {
         ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
@@ -4888,7 +4900,7 @@ public class TrackingService extends Service implements LocationListener {
                 android.net.NetworkRequest wifiRequest = new android.net.NetworkRequest.Builder()
                         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                         .build();
-                cm.registerNetworkCallback(wifiRequest, wifiLanNetworkCallback);
+                registerWifiLanNetworkCallback(cm, wifiRequest, wifiLanNetworkCallback);
             }
         } catch (Exception e) {
             // Roll back the other observer too if either half of the pair failed.
