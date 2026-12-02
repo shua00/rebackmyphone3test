@@ -124,14 +124,14 @@ public class TrackingServiceLifecycleTest {
         volatile android.content.BroadcastReceiver failedBatteryReceiver;
 
         @Override
-        void registerWifiLanNetworkCallback(android.net.ConnectivityManager cm,
+        void beforeWifiLanNetworkCallbackRegistration(android.net.ConnectivityManager cm,
                 android.net.NetworkRequest request,
                 android.net.ConnectivityManager.NetworkCallback callback) {
             if (failWifiRegistration) {
                 failWifiRegistration = false;
                 throw new IllegalStateException("injected Wi-Fi callback registration failure");
             }
-            super.registerWifiLanNetworkCallback(cm, request, callback);
+            super.beforeWifiLanNetworkCallbackRegistration(cm, request, callback);
         }
 
         @Override
