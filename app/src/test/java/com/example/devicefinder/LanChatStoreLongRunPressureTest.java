@@ -63,11 +63,15 @@ public class LanChatStoreLongRunPressureTest {
         SQLiteDatabase db = store.getWritableDatabase();
         for (int i = 0; i < OUTBOX_HISTORY_ROWS; i++) {
             String id = String.format(java.util.Locale.US, "pressure-outbox-%04d", i);
-            assertTrue("enqueue " + id, store.enqueueWithRecipientSnapshot(id, "desktop-peer", "history-body", base + i,\n                    Collections.singletonMap("android-pressure-target",\n                            new InetSocketAddress("192.0.2.10", 8888))));
+            assertTrue("enqueue " + id, store.enqueueWithRecipientSnapshot(id, "desktop-peer", "history-body", base + i,
+                    Collections.singletonMap("android-pressure-target",
+                            new InetSocketAddress("192.0.2.10", 8888))));
             db.execSQL("UPDATE lan_outbox SET state='delivered' WHERE message_id=?",
                     new Object[]{id});
         }
-        assertTrue(store.enqueueWithRecipientSnapshot("pressure-outbox-pending", "desktop-peer",\n                "must-survive", base + 10_000L, Collections.singletonMap("android-pressure-target",\n                        new InetSocketAddress("192.0.2.10", 8888))));
+        assertTrue(store.enqueueWithRecipientSnapshot("pressure-outbox-pending", "desktop-peer",
+                "must-survive", base + 10_000L, Collections.singletonMap("android-pressure-target",
+                        new InetSocketAddress("192.0.2.10", 8888))));
 
         long insertElapsedMs = TimeUnitNanos.toMillis(System.nanoTime() - started);
         long queryStarted = System.nanoTime();
