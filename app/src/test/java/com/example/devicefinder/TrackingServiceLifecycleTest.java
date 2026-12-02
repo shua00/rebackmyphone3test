@@ -1060,4 +1060,53 @@ public class TrackingServiceLifecycleTest {
         }
     }
 
+    @Test
+    public void repeatedLocateOnceTriggersKeepOneServiceOwnedRequestAndDestroyClearsIt()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+            if (field(service, "locationManager") == null) {
+                setField(service, "locationManager",
+                        service.getSystemService(android.content.Context.LOCATION_SERVICE));
+            }
+
+            Method request = TrackingService.class.getDeclaredMethod(
+                    "requestSingleLocationAndReport");
+            request.setAccessible(true);
+            request.invoke(service);
+
+            Object listener = field(service, "singleLocationListener");
+            Object timeoutHandler = field(service, "singleLocationTimeoutHandler");
+            Object timeoutRunnable = field(service, "singleLocationTimeoutRunnable");
+            assertNotNull("first locate-once trigger must publish its Listener", listener);
+            assertNotNull("first locate-once trigger must publish its timeout Handler", timeoutHandler);
+            assertNotNull("first locate-once trigger must publish its timeout Runnable", timeoutRunnable);
+
+            // Manual, UDP and HTTP commands may converge here while one request is active.
+            request.invoke(service);
+            assertSame("a duplicate trigger must not orphan the first Listener",
+                    listener, field(service, "singleLocationListener"));
+            assertSame("a duplicate trigger must not orphan the first timeout Handler",
+                    timeoutHandler, field(service, "singleLocationTimeoutHandler"));
+            assertSame("a duplicate trigger must not orphan the first timeout Runnable",
+                    timeoutRunnable, field(service, "singleLocationTimeoutRunnable"));
+        } finally {
+            controller.destroy();
+        }
+
+        assertNull("destroy must clear the one-shot Listener",
+                field(service, "singleLocationListener"));
+        assertNull("destroy must clear the one-shot timeout Handler",
+                field(service, "singleLocationTimeoutHandler"));
+        assertNull("destroy must clear the one-shot timeout Runnable",
+                field(service, "singleLocationTimeoutRunnable"));
+    }
+
 }
