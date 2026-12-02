@@ -36,7 +36,7 @@
 | [TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md) | TrackingService 专题唯一进度接续入口：含 TS-RES 生命周期专题及 TS-DB-01～07 数据库治理状态、隔离 CI 证据和下一步。 |
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
 | [TS_DB_06_STORAGE_PRESSURE_VALIDATION.md](TS_DB_06_STORAGE_PRESSURE_VALIDATION.md) | TS-DB-06 Android LanChatStore 长期运行/存储压力验证记录：Robolectric 规模指标与隔离 CI；不覆盖 Python DB，也不代表真机验收或生产清理策略已实施。 |
-| [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md) | TS-DB-07 Android/Python 多端保留策略审计；包含 Python Outbox 200 条/8 MiB/7 天 TTL 的隔离候选实现与 CI 证据（Run 46854295168），以及发送端重试/迟到重放期限与接收端年龄门槛审计（当前接收端不强制消息年龄，7 天不能直接作为墓碑删除期），和仍未定稿的 Inbox 墓碑、终态保留、Peer 身份及 SQLite 空间策略；生产代码未修改。 |
+| [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md) | TS-DB-07 Android/Python 多端保留策略审计；包含 Python Outbox 200 条/8 MiB/7 天 TTL 的隔离候选实现与最终 CI 证据（Run 46855931048，8/8 Jobs），以及发送端重试/迟到重放期限与接收端年龄门槛审计（当前接收端不强制消息年龄，7 天不能直接作为墓碑删除期），和仍未定稿的 Inbox 墓碑、终态保留、Peer 身份及 SQLite 空间策略；生产代码未修改。 |
 
 ## 2. 项目级架构与跨模块规范
 
