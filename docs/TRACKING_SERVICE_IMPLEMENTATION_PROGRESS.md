@@ -187,11 +187,11 @@
   - `TrackingServiceLifecycleTest.repeatedLocateOnceTriggersKeepOneServiceOwnedRequestAndDestroyClearsIt` 通过真实 Service 方法入口验证重复触发不覆盖 Listener/Handler/Runnable，销毁后资源字段清空。
 - **未覆盖边界**：
   - 尚未对 Android ConnectivityManager 两类 NetworkCallback 的真实注册/部分失败进行平台级故障注入。
-  - 尚未对电池 Receiver 注册失败、定位成功回调与 60 秒超时竞争分别做独立故障注入。
+  - 尚未对电池 Receiver 注册失败做独立故障注入；单次定位已增加成功回调先行/超时先行的顺序回归，但测试按同一线程顺序注入回调，不等同于真实线程并发竞争或系统 Handler 调度压力。
   - Robolectric/CI 不等于真机、OEM ROM、后台限制或真实网络验收。
   - 当前测试证明单次定位在途资源的合并与销毁字段清理，不证明所有平台回调时序。
 - **状态**：隔离候选代码与自动化 CI 通过；NetworkCallback、Battery Receiver 已有平台注册/注销及销毁后拒绝重注册的 Robolectric 入口级覆盖。注册失败故障注入、定位成功/超时竞争和独立审查仍未完成。不得标记为生产已修复。
-- **下一步**：优先补第二个 NetworkCallback 注册失败回滚、电池 Receiver 注册失败，以及单次定位成功回调与 60 秒超时竞争测试；完成后进行独立审查。生产同步必须另行取得明确授权。
+- **下一步**：优先补第二个 NetworkCallback 注册失败回滚和电池 Receiver 注册失败；随后复核 Android 主 Looper 串行回调契约及真实系统调度边界，再进行独立审查。生产同步必须另行取得明确授权。
 
 
 ### TS-LC 补充边界复核
@@ -220,3 +220,14 @@
 - 最终 CI Run `46982332551`（#63）：8/8 Jobs 成功；Python、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Windows Socket Binding、Android 单元测试与 APK 构建/上传全部通过。
 - Artifact：`app-diagnostic-and-slim-apks`，820,036 bytes，ID `15661360964`。
 - 本测试只证明正常注册后销毁，以及销毁后入口拒绝再次注册；不证明注册过程与销毁真正并发交错时的 Android 平台行为，也不覆盖平台注册失败注入。
+
+
+### TS-LC 单次定位成功/超时终态顺序回归（2026-12-03）
+
+- 新增测试：`TrackingServiceLifecycleTest.locateOnceSuccessAndTimeoutCallbacksAreIdempotentInEitherOrder`。
+- 覆盖顺序 A：真实非空 GPS `Location` 回调先到，验证 `lastLocation` 更新、Listener/timeout Handler/timeout Runnable 清理；再直接投递旧 timeout Runnable，验证不重复执行终态操作。
+- 覆盖顺序 B：timeout Runnable 先执行，再直接投递旧 LocationListener 回调，验证已终态请求不再处理回调且资源字段保持清空。
+- 该测试把 `reportInFlight` 预置为 true，避免真实 report I/O；因此只验证单次定位状态机和资源清理，不验证报告网络请求次数或上报结果。
+- 代码提交 `6449bed12bcb44473d93bc8f15a2538d4f688b48` 的 Run `46984574887`（#64）8/8 Jobs 成功，Android 单元测试、Debug APK、Slim Release APK 均通过；Artifact 819,974 bytes，ID `15661870742`。
+- 为避免用 null Location 冒充成功定位，随后修正为非空 GPS Location 并增加 `lastLocation` 断言；修正提交 `0453b00a78e277f81d497571c5fbcfec14ca6762`，Run `46985323618`（#65）目前除 Android build 外其余 7 个 Jobs 已成功，Android `Build APK` 仍在运行，不能以 Run #64 替代修正后版本的最终验证。
+- 真实 LocationListener 和 timeout Handler 均指定主 Looper；本测试的两个回调顺序是确定性顺序注入，不是多线程并发测试。真实设备/OEM Handler 调度仍待验证。
