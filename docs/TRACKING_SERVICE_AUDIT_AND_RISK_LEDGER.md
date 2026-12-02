@@ -38,7 +38,7 @@
 | TS-DB-04 | Outbox/ACK/Inbox/Fragment SQLite 事务原子性与崩溃恢复 | 中（故障注入未做） | E2：检查 enqueue/recipient snapshot、ACK、Inbox persist-before-ACK、fragment assemble/commit/ACK 事务及幂等路径 | NO CONFIRMED DEFECT (static audit)；断电、强杀进程、磁盘写失败未验证 | T1/T3 |
 | TS-DB-05 | Android/Python Outbox、接收去重表与 Peer 历史长期增长 | 高 | E2：生产 Android Outbox 有待发送硬上限/7d TTL、终态仅手动清理；生产 Python Outbox 无行数/正文上限、无 TTL/清理；两端接收去重表无清理；Peer 历史行参与收件人快照。Python 候选已在隔离分支验证但未同步生产 | CONFIRMED (static audit)；生产跨端长期存储增长风险仍存在 | T3 |
 | TS-DB-06 | Android LanChatStore 长期运行/存储压力验证 | 中 | E3：隔离分支 Run 46833148923 completed/success，8/8 Jobs；Android Robolectric 覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 上限/TTL；不覆盖 Python DB | VERIFIED (isolated automated CI, Android only)；生产同步、真机与 Python 压力验证未执行 | T3 |
-| TS-DB-07 | Android/Python 多端历史保留、去重墓碑、Peer 身份/路由缓存及 SQLite 空间策略 | 中（设计进行中） | E3：隔离分支单提交候选 Run 46855931048 completed/success，8/8 Jobs；Python 619 tests（1 skipped），验证 200 条/8 MiB/7d TTL、旧库迁移、并发边界、过期 ACK/分片 ACK 阻断；Android testDebugUnitTest、Debug/Release APK 成功，Artifact 817,685 bytes；接收端年龄门槛未实现 | IN_PROGRESS (Outbox candidate verified; receiver replay horizon/tombstone policy pending; 7d 不能直接作为墓碑删除期限) | T3 |
+| TS-DB-07 | Python Outbox 容量与 TTL 边界 | 中 | E3：测试仓库隔离候选 Run 46855931048 completed/success，8/8 Jobs；Python 619 tests（1 skipped），覆盖 200 条/8 MiB/7d TTL、旧库迁移、并发容量、过期 ACK/分片 ACK 阻断；Android unit tests、Debug/Release APK 成功 | VERIFIED (isolated automated CI; independent review pending) | 完成 Draft PR #2 独立审查；生产同步需另行授权。Inbox/Peer/终态历史仅保留风险登记，不纳入 DB-07 |
 | TS-RES-01 | WifiLock 延迟释放任务可能释放后续任务持有的锁 | 中 | E1；需确认引用计数、获取/释放路径 | NEEDS_REVALIDATION | T1 |
 | TS-RES-02 | Listener 已运行分支可能形成周期性自触发/重试 | 中 | E1；需确认 Handler 取消、健康检查和触发源 | NEEDS_REVALIDATION | T1/T2 |
 | TS-NET-01 | 无可用 LAN 路径 sentinel 与 Lease 捕获/发布逻辑可能冲突 | 高 | E1；历史审计定位到 stale Lease 异常路径 | NEEDS_REVALIDATION | T2 |
@@ -73,7 +73,7 @@
 ## 4. 推荐优先级与关闭条件
 
 ### P0：生命周期/数据安全类
-优先复核 TS-LC-01、TS-RES-01、TS-NET-01、TS-DATA-02；数据库线转入 TS-DB-07 策略设计，并保留 DB-LC-01（Listener 退出与 Store 关闭边界）动态验证。TS-DB-05 长期存储增长风险已确认，但在保留/去重语义审计完成前不实施清理。
+优先复核 TS-LC-01、TS-RES-01、TS-NET-01、TS-DATA-02；数据库线已完成 TS-DB-07 Python Outbox 候选隔离验证，当前等待独立审查；DB-LC-01（Listener 退出与 Store 关闭边界）仍单独保留动态验证。Inbox/Peer/终态历史清理不由 DB-07 自动承接。
 
 ### P1：LAN 路径正确性
 复核 TS-NET-02、TS-NET-03、TS-NET-04。修复必须覆盖 Wi-Fi 有/无互联网、Wi-Fi 故障、移动数据、热点/AP、STA+AP、VPN 开/关、DHCP/IP 变化和多设备场景，并明确哪些可自动化模拟、哪些必须真机验证。
