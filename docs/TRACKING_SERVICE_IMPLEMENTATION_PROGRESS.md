@@ -192,3 +192,9 @@
   - 当前测试证明单次定位在途资源的合并与销毁字段清理，不证明所有平台回调时序。
 - **状态**：隔离候选代码与现有自动化 CI 通过；生命周期专题仍需补齐 NetworkCallback/Receiver 的入口级测试和独立审查。不得标记为生产已修复。
 - **下一步**：评估最小的 NetworkCallback/Receiver Robolectric 测试 seam；完成专项回归后统一更新风险台账。生产同步必须另行取得明确授权。
+
+
+### TS-LC 补充边界复核
+
+- `registerLanHotspotStateReceiver()` 未使用统一门闩，但保留了注册后发布字段、复查 `serviceDestroyed` 并立即 unregister 的闭环；暂未发现需要重复套门闩的证据。
+- `acquireFreshLocation()` 另有一条报告 worker 内部临时 Listener 路径：等待上限为 3 秒，`finally` 中移除 Listener；它不使用 60 秒独立 Handler，也不属于本轮单次定位请求字段。报告执行器在 Service 销毁时使用 `shutdown()`，已接受的 worker 可完成自身清理。该路径目前属于有界 worker-owned 资源，不作为本轮已确认泄漏；后续若改变 report worker 的取消/等待策略，必须重新核对其 Listener 生命周期。
