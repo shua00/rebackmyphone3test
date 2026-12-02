@@ -55,6 +55,20 @@
 
 结论：当前不应加入常驻 VACUUM 或主动 checkpoint。若未来确有文件缩容需求，先在设备上测量 DB/WAL 文件大小、freelist、checkpoint 时长、写入阻塞和电量影响，再单独设计。
 
+### 2.5 Python LAN P2P endpoints：Outbox、接收去重与 Peer 同样没有长期清理
+
+本轮将范围扩展核对 chat.py、rescue2.py、server2.py 与共享 lan_p2p_core.py，三个 Python 入口的对应文件均在同一生产代码基线上读取。
+
+- Python lan_p2p_core.persist_outgoing_message() 创建的 lan_outbox schema 只有 message_id、sender_scope、sender_peer_id、body、created_at_ms、state、delivery_deadline_ms 等字段；没有 expires_at_ms 或 terminal_reason。代码中未发现 Outbox TTL 过期函数、DELETE FROM lan_outbox 或终态清理调用。ACK 可将状态改为 delivered，终态记录继续留存。
+- load_pending_outgoing_for_peer() 排除 delivered/expired/waiting_peers，但本轮未找到把普通 Outbox 行置为 expired 的保留期限逻辑；不能把 Android LanChatRetryPolicy 的 7 天 TTL 套用到 Python 发送端。
+- chat.py、rescue2.py、server2.py 各自通过 _claim_chat_message() 将 received_chat_messages 的 receiver_scope + sender + message_key 作为复合主键，在发送 ACK 前持久化正文、ID、received_at 和 display_time；同 ID 不同正文会拒绝确认。
+- 三个 Python 入口均未发现 received_chat_messages 的 TTL、删除调用或清理任务；历史 UI 查询只加载最近 100 条，不代表数据库只保留 100 条。
+- Python lan_p2p_core.record_peer() 对 lan_peers 按 receiver_scope + peer_id upsert；list_known_peers() 只返回当前 active lease，而 list_known_peer_snapshot() 返回历史 Peer 身份（含过期/离线）供固定收件人快照使用。未发现 lan_peers 删除调用。
+- Python 分片会话有 30 分钟 TTL 并在读写时惰性清理；这是有界的临时缓存，不应与长期 Outbox/Inbox/Peer 表混为一谈。
+- server2.py 的 pending_commands 有独立 24 小时/按命令类型 TTL 清理；它是远程命令队列，不是 LAN P2P Outbox，也不等于 received_chat_messages 去重清理。
+
+结论：DB-07 是 Android + Python 多端持久化治理问题。Android Outbox 有用户手动终态清理且未自动清理；Python Outbox 没有 7 天 TTL/清理；Android Inbox 与 Python received_chat_messages 都承担持久去重；Python Peer 快照同样保留历史身份。必须按每个存储端分别设计，不能假设共用同一保留期限。
+
 ## 3. 候选策略（未批准，不是实施决定）
 
 | 数据 | 当前安全边界 | 候选策略 | 当前决定 |
@@ -84,6 +98,6 @@
 
 ## 6. 当前结论
 
-TS-DB-07 已完成 Outbox 手动清理调用链、Inbox 去重/投影、Peer 收件人快照和 SQLite 空间维护入口的第一轮只读审计。最重要的修正是：Outbox 终态清理存在用户确认的生产 UI 入口；Inbox 与 Peer 不存在同等安全的直接删除路径。
+TS-DB-07 已完成 Android 与 Python 两端 Outbox、Inbox/received_chat_messages、Peer 快照和 SQLite 空间维护入口的第一轮只读审计。最重要的修正是：Android Outbox 有用户确认的手动终态清理；Python Outbox 和两端接收去重表没有发现长期清理；Peer 历史身份参与固定收件人快照。
 
 状态仍为 IN_PROGRESS（read-only audit/design）。保留期限、去重墓碑期限、Peer 忘记语义尚未定稿；没有实施任何清理代码或数据库迁移。
