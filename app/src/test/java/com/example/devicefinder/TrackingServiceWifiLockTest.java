@@ -500,26 +500,38 @@ public class TrackingServiceWifiLockTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
-        InFlightWorker worker = null;
-        try {
-            stopStartupWorker(service);
-            worker = startInFlightWorker(service);
+        try (LocalHttpEndpoint endpoint = new LocalHttpEndpoint(500, "")) {
+            try {
+                stopStartupWorker(service);
+                WifiManager.WifiLock lock = installServiceWifiLock(service);
+                invokeReportWithUrl(service, endpoint.url());
 
-            resetAlarmTriggerThrottle();
-            Intent alarm = new Intent(service, TrackingService.class);
-            alarm.setAction("ACTION_ALARM_TRIGGER");
-            service.onStartCommand(alarm, 0, 1);
+                endpoint.awaitRequest();
+                assertTrue("real report worker must hold WifiLock during its HTTP request",
+                        lock.isHeld());
 
-            ShadowLooper shadowMainLooper = org.robolectric.Shadows.shadowOf(Looper.getMainLooper());
-            shadowMainLooper.idleFor(15, TimeUnit.SECONDS);
+                resetAlarmTriggerThrottle();
+                field("lastReportTime").setLong(null, 0L);
+                Intent alarm = new Intent(service, TrackingService.class);
+                alarm.setAction("ACTION_ALARM_TRIGGER");
+                service.onStartCommand(alarm, 0, 1);
 
-            assertTrue("the delayed alarm cleanup must not release a lock owned by an in-flight report",
-                    worker.lock.isHeld());
-            assertTrue("the simulated report worker must still be blocked at assertion time",
-                    worker.finished.getCount() == 1);
-        } finally {
-            if (worker != null) worker.finish();
-            controller.destroy();
+                assertTrue("alarm must not clear the active report admission state",
+                        ((AtomicBoolean) field("reportInFlight").get(service)).get());
+                ShadowLooper shadowMainLooper =
+                        org.robolectric.Shadows.shadowOf(Looper.getMainLooper());
+                shadowMainLooper.idleFor(15, TimeUnit.SECONDS);
+
+                assertTrue("delayed alarm cleanup must not release the lock used by a real report",
+                        lock.isHeld());
+
+                endpoint.sendResponse();
+                awaitReportFinished(service);
+                assertFalse("the real report worker must release its lock after completion",
+                        lock.isHeld());
+            } finally {
+                controller.destroy();
+            }
         }
     }
 
@@ -529,35 +541,46 @@ public class TrackingServiceWifiLockTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
-        InFlightWorker firstReport = null;
-        InFlightWorker secondReport = null;
-        try {
-            stopStartupWorker(service);
-            firstReport = startInFlightWorker(service);
+        try (LocalHttpEndpoint firstEndpoint = new LocalHttpEndpoint(500, "");
+             LocalHttpEndpoint secondEndpoint = new LocalHttpEndpoint(500, "")) {
+            try {
+                stopStartupWorker(service);
+                WifiManager.WifiLock lock = installServiceWifiLock(service);
+                invokeReportWithUrl(service, firstEndpoint.url());
 
-            resetAlarmTriggerThrottle();
-            Intent alarm = new Intent(service, TrackingService.class);
-            alarm.setAction("ACTION_ALARM_TRIGGER");
-            service.onStartCommand(alarm, 0, 1);
+                firstEndpoint.awaitRequest();
+                assertTrue("first real report must hold WifiLock",
+                        lock.isHeld());
 
-            WifiManager.WifiLock sharedLock = firstReport.lock;
-            firstReport.finish();
-            firstReport = null;
+                resetAlarmTriggerThrottle();
+                field("lastReportTime").setLong(null, 0L);
+                Intent alarm = new Intent(service, TrackingService.class);
+                alarm.setAction("ACTION_ALARM_TRIGGER");
+                service.onStartCommand(alarm, 0, 1);
 
-            secondReport = startInFlightWorker(service, sharedLock);
-            ShadowLooper shadowMainLooper =
-                    org.robolectric.Shadows.shadowOf(Looper.getMainLooper());
-            shadowMainLooper.idleFor(15, TimeUnit.SECONDS);
+                firstEndpoint.sendResponse();
+                awaitReportFinished(service);
 
-            assertTrue("a delayed cleanup from the previous alarm must not release "
-                            + "the WifiLock acquired by a subsequent report",
-                    sharedLock.isHeld());
-            assertTrue("the subsequent report must still be blocked at assertion time",
-                    secondReport.finished.getCount() == 1);
-        } finally {
-            if (firstReport != null) firstReport.finish();
-            if (secondReport != null) secondReport.finish();
-            controller.destroy();
+                invokeReportWithUrl(service, secondEndpoint.url());
+                secondEndpoint.awaitRequest();
+                assertTrue("subsequent real report must acquire the shared WifiLock",
+                        lock.isHeld());
+
+                ShadowLooper shadowMainLooper =
+                        org.robolectric.Shadows.shadowOf(Looper.getMainLooper());
+                shadowMainLooper.idleFor(15, TimeUnit.SECONDS);
+
+                assertTrue("stale cleanup from the first alarm must not release the "
+                                + "WifiLock held by the subsequent real report",
+                        lock.isHeld());
+
+                secondEndpoint.sendResponse();
+                awaitReportFinished(service);
+                assertFalse("second real report must release WifiLock after completion",
+                        lock.isHeld());
+            } finally {
+                controller.destroy();
+            }
         }
     }
 
