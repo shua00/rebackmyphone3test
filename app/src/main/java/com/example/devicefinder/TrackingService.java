@@ -1283,14 +1283,9 @@ public class TrackingService extends Service implements LocationListener {
                 long actual = System.currentTimeMillis();
                 long drift = lastAlarmExpectedAt > 0 ? actual - lastAlarmExpectedAt : -1;
                 FileLogger.log(this, "ALARM", "⏰ 定时上报闹钟被唤醒" + (drift >= 0 ? " (偏差 " + drift + "ms)" : ""));
-                if (enableWifiLock && wifiLock != null && !wifiLock.isHeld()) {
-                    try { wifiLock.acquire(); } catch (Exception e) {
-                        FileLogger.log(this, "REPORT", "⚠️ WifiLock acquire 失败: " + e.getMessage());
-                    }
-                }
+                // WifiLock 仅由实际执行的 report worker 获取和释放；闹钟不拥有锁。
                 // 周期闹钟属于普通上报，遵守服务端退避；手动/找回触发仍使用 force=true。
                 sendReport(true, false);
-                handler.postDelayed(() -> { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); }, 15000);
             } else if ("ACTION_SECRET_UNLOCK".equals(action)) {
                 long now = System.currentTimeMillis();
                 if (now - lastNotificationClickTime > 3000) { notificationClickCount = 1; } else { notificationClickCount++; }
@@ -5217,6 +5212,14 @@ public class TrackingService extends Service implements LocationListener {
 
     private void scheduleNextReport() {
         synchronized (alarmScheduleLock) { // v2.0.1 补丁：确保排队与取消的原子性
+            // A destroyed Service must not recreate either the in-memory or hardware report alarm.
+            if (serviceDestroyed) {
+                handler.removeCallbacks(inMemoryReportRunnable);
+                if (alarmManager != null && alarmPendingIntent != null) {
+                    try { alarmManager.cancel(alarmPendingIntent); } catch (Exception ignored) {}
+                }
+                return;
+            }
             int rc = reportCount.get();
             long delay = (rc == 1 || rc == 2) ? 3 * 60 * 1000L : reportIntervalMs;
 
@@ -5275,10 +5278,19 @@ public class TrackingService extends Service implements LocationListener {
             boolean success = false;
             // ★ 2026-11-20 [低危1] 记录本次上报体携带的指令回执 id，服务端确认（HTTP 200）后本地回收
             final java.util.Set<String> sentAckIds = new java.util.LinkedHashSet<>();
-            if (enableWifiLock && wifiLock != null && !wifiLock.isHeld()) {
-                try { wifiLock.acquire(); } catch (Exception e) { FileLogger.log(TrackingService.this, "REPORT", "⚠️ WifiLock acquire 失败: " + e.getMessage()); }
-            }
+            // The report worker is the sole WifiLock owner. A queued task must not start
+            // after Service teardown, and only this worker may release the lock it acquired.
+            boolean wifiLockAcquired = false;
             try {
+                if (serviceDestroyed) return;
+                if (enableWifiLock && wifiLock != null) {
+                    try {
+                        wifiLock.acquire();
+                        wifiLockAcquired = true;
+                    } catch (Exception e) {
+                        FileLogger.log(TrackingService.this, "REPORT", "⚠️ WifiLock acquire 失败: " + e.getMessage());
+                    }
+                }
                 // ★ H3 修复 2026-11-07：wakeLock 从 10s 延长到 60s。
                 //   上报内部最坏耗时：acquireFreshLocation(10s) + WiFi 扫描(3s) + HTTP 读写(8s) ≈ 21s，
                 //   10s 会在定位阶段就到期，导致后续 CPU 休眠，表现为偶发上报超时/被系统打断。
@@ -5543,10 +5555,13 @@ public class TrackingService extends Service implements LocationListener {
             } finally {
                 try {
                     if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-                    if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
                 } catch (Exception ignored) {}
+                if (wifiLockAcquired && wifiLock != null) {
+                    try { if (wifiLock.isHeld()) wifiLock.release(); }
+                    catch (Exception ignored) {}
+                }
                 reportInFlight.set(false);
-                if (overrideUrl == null) {
+                if (!serviceDestroyed && overrideUrl == null) {
                     reportCount.incrementAndGet();
                     scheduleNextReport();
                 }
@@ -5562,11 +5577,14 @@ public class TrackingService extends Service implements LocationListener {
                 // ★ [核心优化] 2026-11-04 将成功时间写入 SharedPreferences，持久化状态，防进程被杀看门狗失效
                 getSharedPreferences("device_finder_prefs", MODE_PRIVATE)
                         .edit().putLong(PREF_LAST_SUCCESS_REPORT_TIME, System.currentTimeMillis()).apply();
-                fetchRemoteConfig();
+                if (!serviceDestroyed) fetchRemoteConfig();
             } else {
                 if (overrideUrl == null) {
                     consecutiveFailures++;
-                    if (consecutiveFailures >= 1) { triggerRescueListener(); fetchRemoteConfig(); }
+                    if (consecutiveFailures >= 1 && !serviceDestroyed) {
+                        triggerRescueListener();
+                        fetchRemoteConfig();
+                    }
                 }
             }
         });
@@ -11007,6 +11025,13 @@ public class TrackingService extends Service implements LocationListener {
             serviceDestroyed = true;
             revokeAllLanPathResourceOwnersForService();
         });
+        // Serialize with scheduleNextReport so no stale hardware alarm survives teardown.
+        synchronized (alarmScheduleLock) {
+            handler.removeCallbacks(inMemoryReportRunnable);
+            if (alarmManager != null && alarmPendingIntent != null) {
+                try { alarmManager.cancel(alarmPendingIntent); } catch (Exception ignored) {}
+            }
+        }
         // Interrupt startup immediately: transport teardown may wait briefly for active
         // file-transfer sessions, and must not leave startup work running during that wait.
         Thread startupToStop = startupThread;
@@ -11089,7 +11114,8 @@ public class TrackingService extends Service implements LocationListener {
             try { unregisterReceiver(lanHotspotStateReceiver); } catch (Exception ignored) { }
             lanHotspotStateReceiver = null;
         }
-        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        // WifiLock is owned by the report worker. Do not release it here while an
+        // accepted report may still be using the network; its finally block releases it.
         releaseLanMulticastLock();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (sensorManager != null && motionListener != null) sensorManager.cancelTriggerSensor(motionListener, motionSensor);
