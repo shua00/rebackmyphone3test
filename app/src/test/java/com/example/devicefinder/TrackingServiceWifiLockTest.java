@@ -34,6 +34,7 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @org.robolectric.annotation.Config(sdk = 34)
+// Cross-check fixture: run unchanged W10/W11 against the verified TS-RES-01 service candidate.
 public class TrackingServiceWifiLockTest {
 
     private static Field field(String name) throws Exception {
