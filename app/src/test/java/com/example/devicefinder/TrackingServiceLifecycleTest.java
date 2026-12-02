@@ -1285,8 +1285,14 @@ public class TrackingServiceLifecycleTest {
             Object successTimeout = field(service, "singleLocationTimeoutRunnable");
             assertNotNull(successListener);
             assertNotNull(successTimeout);
+            android.location.Location freshLocation = new android.location.Location("gps");
+            freshLocation.setLatitude(35.0);
+            freshLocation.setLongitude(139.0);
+            freshLocation.setAccuracy(12.0f);
             successListener.getClass().getMethod("onLocationChanged",
-                    android.location.Location.class).invoke(successListener, new Object[]{null});
+                    android.location.Location.class).invoke(successListener, freshLocation);
+            assertSame("success callback must publish the fresh location",
+                    freshLocation, field(service, "lastLocation"));
             ((Runnable) successTimeout).run();
             assertNull("success must retire the active Listener",
                     field(service, "singleLocationListener"));
