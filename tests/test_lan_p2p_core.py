@@ -4926,6 +4926,22 @@ class AndroidLanUnattemptedRouteRetryTests(unittest.TestCase):
         internal = extract_java_method(source, "private void transmitLocalUdpMessageInternal(")
         self.assertIn("isCurrentLanChatSocket(socket, socketGeneration)", internal)
 
+    def test_trigger_rescue_listener_does_not_repeat_noop_eight_second_recheck(self):
+        source = (Path(__file__).resolve().parents[1]
+                  / "app/src/main/java/com/example/devicefinder/TrackingService.java").read_text(encoding="utf-8")
+        trigger = extract_java_method(source, "private void triggerRescueListener()")
+        self.assertIn("if (alreadyListening)", trigger)
+        self.assertNotIn("scheduleLanChatTask", trigger)
+        self.assertNotIn("triggerRescueListener();", trigger)
+        self.assertNotIn("rescueListenerRetryScheduled", source)
+
+        # Real listener failure still owns bounded exponential backoff in finally.
+        listener = extract_java_method(source, "private void startRescueListener()")
+        finally_block = listener[listener.index("} finally {"):]
+        self.assertIn("long retryDelayMs =", finally_block)
+        self.assertIn("handler.postDelayed", finally_block)
+        self.assertIn("triggerRescueListener();", finally_block)
+
     def test_android_transmit_lock_reports_wait_and_hold_separately(self):
         repo_root = Path(__file__).resolve().parents[1]
         source = (repo_root / "app/src/main/java/com/example/devicefinder/TrackingService.java").read_text(encoding="utf-8")
