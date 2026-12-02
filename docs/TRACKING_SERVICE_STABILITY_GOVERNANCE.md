@@ -116,7 +116,7 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 | TS-DB-02 销毁与延迟任务 | 静态未确认销毁后重新入队缺陷；Handler 窗口需故障注入 | T1 | NO CONFIRMED DEFECT (static audit) |
 | TS-DB-03 Store 引用与关闭 | 静态未确认引用发布/关闭缺陷；DB-LC-01 动态边界待测 | T1 | NO CONFIRMED DEFECT (static audit) |
 | TS-DB-04 事务原子性 | 静态未确认事务缺陷；断电/强杀/磁盘失败待注入 | T1/T3 | NO CONFIRMED DEFECT (static audit) |
-| TS-DB-05 长期存储增长 | Outbox 终态历史、Inbox、Peer 存在长期增长风险 | T3 | CONFIRMED (static audit) |
+| TS-DB-05 长期存储增长 | Outbox 有用户确认的终态手动清理但无自动清理；Inbox/Peer 未见清理策略 | T3 | CONFIRMED (static audit) |
 | TS-DB-06 存储压力验证 | 隔离测试分支 CI 通过；设备级长期运行未验收 | T3 | VERIFIED (isolated automated CI) |
 | TS-DB-07 清理策略设计 | 先完成调用链、UI/history、去重和 Peer 身份边界，再决定最小清理方案 | T3 | IN_PROGRESS (read-only audit/design) |
 
