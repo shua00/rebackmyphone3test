@@ -35,6 +35,7 @@
 | [TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md](TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md) | TrackingService 单文件审计风险台账：记录风险编号、证据等级、待复核事项、根因、修复批次和验证状态；不把静态线索误记为已确认缺陷。 |
 | [TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md) | TrackingService 专题的唯一进度接续入口：基线、批次、提交、测试/CI/真机证据、成本记录和下一步。 |
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
+| [TS_DB_06_STORAGE_PRESSURE_VALIDATION.md](TS_DB_06_STORAGE_PRESSURE_VALIDATION.md) | TS-DB-06 SQLite 长期运行/存储压力验证记录：规模、Robolectric 指标、CI 证据和真机验证边界；不代表生产清理策略已实施。 |
 
 ## 2. 项目级架构与跨模块规范
 
