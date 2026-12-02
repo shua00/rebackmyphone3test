@@ -11117,7 +11117,8 @@ public class TrackingService extends Service implements LocationListener {
         // WifiLock is owned by the report worker. Do not release it here while an
         // accepted report may still be using the network; its finally block releases it.
         releaseLanMulticastLock();
-        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        // The active report worker owns WakeLock until its HTTP/report work exits.
+        // Its finally block is the sole release point; Service teardown must not race it.
         if (sensorManager != null && motionListener != null) sensorManager.cancelTriggerSensor(motionListener, motionSensor);
         handler.removeCallbacks(networkRefreshRunnable);
         try {
