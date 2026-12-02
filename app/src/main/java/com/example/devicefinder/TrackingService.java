@@ -171,6 +171,8 @@ public class TrackingService extends Service implements LocationListener {
 
     private LocationManager locationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    // Serializes external callback/listener registration with Service teardown.
+    private final ServiceRegistrationGate registrationGate = new ServiceRegistrationGate();
     private ConnectivityManager.NetworkCallback networkCallback;
     // Observe Wi-Fi LAN separately: the default route may remain on cellular.
     private ConnectivityManager.NetworkCallback wifiLanNetworkCallback;
@@ -2168,6 +2170,10 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void registerBatteryMonitor() {
+        registrationGate.runIfOpen(this::registerBatteryMonitorWhileOpen);
+    }
+
+    private void registerBatteryMonitorWhileOpen() {
         batteryMonitor = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -4790,6 +4796,10 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void registerNetworkCallback() {
+        registrationGate.runIfOpen(this::registerNetworkCallbackWhileOpen);
+    }
+
+    private void registerNetworkCallbackWhileOpen() {
         ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         // Registration is a pair: default-route and all-Wi-Fi observers must both exist.
@@ -5039,6 +5049,10 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void startLocationUpdates() {
+        registrationGate.runIfOpen(this::startLocationUpdatesWhileOpen);
+    }
+
+    private void startLocationUpdatesWhileOpen() {
         try {
             locationManager.removeUpdates(this);
             boolean gpsOn = false;
@@ -5111,6 +5125,10 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void requestSingleLocationAndReport() {
+        registrationGate.runIfOpen(this::requestSingleLocationAndReportWhileOpen);
+    }
+
+    private void requestSingleLocationAndReportWhileOpen() {
         final boolean[] reported = new boolean[]{false};
         final Handler timeoutHandler = new Handler(Looper.getMainLooper());
         final LocationListener singleListener = new LocationListener() {
@@ -11019,6 +11037,7 @@ public class TrackingService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        registrationGate.close();
         logLifecycle("SERVICE_DESTROY", "isForegroundStarted=" + isForegroundStarted);
         FileLogger.log(this, "SERVICE", "🛑 服务销毁");
         lanDispatchGate.closeService(() -> {
