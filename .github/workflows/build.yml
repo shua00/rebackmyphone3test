@@ -16,6 +16,7 @@ on:
       - "test/trackingservice-wakelock-baseline-3cd9def"
       - "test/trackingservice-wakelock-tsres01-crosscheck"
       - "test/trackingservice-wakelock-ts-res02-fix"
+      - "test/trackingservice-ts-test-01"
     paths:
       # Android source and build inputs
       - "app/**"
