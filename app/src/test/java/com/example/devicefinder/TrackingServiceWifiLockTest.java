@@ -13,6 +13,9 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -36,17 +39,68 @@ public class TrackingServiceWifiLockTest {
         }
     }
 
-    private static WifiManager.WifiLock installHeldWifiLock(TrackingService service)
+    /**
+     * Hold the service's shared WifiLock from a real background executor thread.
+     * reportInFlight is set to model sendReport's admission gate: the alarm's
+     * duplicate sendReport call must be rejected while this worker owns the lock.
+     *
+     * This deliberately isolates lock ownership/concurrency from HTTP and location
+     * dependencies; it is not an end-to-end HTTP report integration test.
+     */
+    private static InFlightWorker startInFlightWorker(TrackingService service)
             throws Exception {
         WifiManager manager =
                 (WifiManager) service.getSystemService(Context.WIFI_SERVICE);
         WifiManager.WifiLock lock = manager.createWifiLock(
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TrackingServiceWifiLockTest");
         lock.setReferenceCounted(false);
-        lock.acquire();
         field("wifiLock").set(service, lock);
         ((AtomicBoolean) field("reportInFlight").get(service)).set(true);
-        return lock;
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch allowExit = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        ExecutorService executor = (ExecutorService) field("reportExecutor").get(service);
+        Future<?> future = executor.submit(() -> {
+            try {
+                lock.acquire();
+                entered.countDown();
+                if (!allowExit.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("test did not release the in-flight worker");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            } finally {
+                if (lock.isHeld()) lock.release();
+                finished.countDown();
+            }
+        });
+        assertTrue("background report worker should acquire the lock",
+                entered.await(2, TimeUnit.SECONDS));
+        return new InFlightWorker(lock, allowExit, finished, future);
+    }
+
+    private static final class InFlightWorker {
+        final WifiManager.WifiLock lock;
+        final CountDownLatch allowExit;
+        final CountDownLatch finished;
+        final Future<?> future;
+
+        InFlightWorker(WifiManager.WifiLock lock, CountDownLatch allowExit,
+                       CountDownLatch finished, Future<?> future) {
+            this.lock = lock;
+            this.allowExit = allowExit;
+            this.finished = finished;
+            this.future = future;
+        }
+
+        void finish() throws Exception {
+            allowExit.countDown();
+            assertTrue("background worker should finish during test cleanup",
+                    finished.await(2, TimeUnit.SECONDS));
+            future.get(2, TimeUnit.SECONDS);
+        }
     }
 
     @Test
@@ -55,9 +109,10 @@ public class TrackingServiceWifiLockTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
+        InFlightWorker worker = null;
         try {
             stopStartupWorker(service);
-            WifiManager.WifiLock lock = installHeldWifiLock(service);
+            worker = startInFlightWorker(service);
 
             Intent alarm = new Intent(service, TrackingService.class);
             alarm.setAction("ACTION_ALARM_TRIGGER");
@@ -67,8 +122,11 @@ public class TrackingServiceWifiLockTest {
             shadowMainLooper.idleFor(15, TimeUnit.SECONDS);
 
             assertTrue("the delayed alarm cleanup must not release a lock owned by an in-flight report",
-                    lock.isHeld());
+                    worker.lock.isHeld());
+            assertTrue("the simulated report worker must still be blocked at assertion time",
+                    worker.finished.getCount() == 1);
         } finally {
+            if (worker != null) worker.finish();
             controller.destroy();
         }
     }
@@ -78,14 +136,19 @@ public class TrackingServiceWifiLockTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
-        stopStartupWorker(service);
-        WifiManager.WifiLock lock = installHeldWifiLock(service);
+        InFlightWorker worker = null;
+        try {
+            stopStartupWorker(service);
+            worker = startInFlightWorker(service);
 
-        controller.destroy();
+            controller.destroy();
 
-        assertTrue("Service destroy must not release a WifiLock still used by an in-flight report",
-                lock.isHeld());
-        // Test cleanup only; production lifecycle behavior is the assertion above.
-        if (lock.isHeld()) lock.release();
+            assertTrue("Service destroy must not release a WifiLock still used by an in-flight report",
+                    worker.lock.isHeld());
+            assertTrue("the simulated report worker must still be blocked at assertion time",
+                    worker.finished.getCount() == 1);
+        } finally {
+            if (worker != null) worker.finish();
+        }
     }
 }
