@@ -8594,19 +8594,28 @@ public class TrackingService extends Service implements LocationListener {
         } catch (Exception ignored) {}
         activeBubbles.clear();
 
-        if (batteryMonitor != null) { try { unregisterReceiver(batteryMonitor); } catch (Exception ignored) {} }
+        synchronized (registrationLock) {
+            if (batteryMonitor != null) {
+                try { unregisterReceiver(batteryMonitor); } catch (Exception ignored) {}
+                batteryMonitor = null;
+            }
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                if (networkCallback != null) {
+                    try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+                    networkCallback = null;
+                }
+                if (wifiLanNetworkCallback != null) {
+                    try { cm.unregisterNetworkCallback(wifiLanNetworkCallback); } catch (Exception ignored) {}
+                    wifiLanNetworkCallback = null;
+                }
+            }
+        }
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         releaseLanMulticastLock();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (sensorManager != null && motionListener != null) sensorManager.cancelTriggerSensor(motionListener, motionSensor);
         handler.removeCallbacks(networkRefreshRunnable);
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) cm.unregisterNetworkCallback(networkCallback);
-            if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                cm.unregisterNetworkCallback(wifiLanNetworkCallback);
-            }
-        } catch (Exception ignored) {}
     }
 
     // ★ 补丁3：无痕极速复活（划掉后台后 2 秒内由 AlarmManager + JobScheduler 双路拉活）
