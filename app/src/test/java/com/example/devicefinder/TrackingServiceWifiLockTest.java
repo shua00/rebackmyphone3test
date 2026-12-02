@@ -16,6 +16,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -115,6 +116,68 @@ public class TrackingServiceWifiLockTest {
                     finished.await(2, TimeUnit.SECONDS));
             worker.join(2000L);
             assertTrue("background worker thread should terminate", !worker.isAlive());
+        }
+    }
+
+    @Test
+    public void queuedReportDoesNotRunAfterServiceDestroy() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        CountDownLatch workersEntered = new CountDownLatch(5);
+        CountDownLatch releaseWorkers = new CountDownLatch(1);
+        try {
+            stopStartupWorker(service);
+            ThreadPoolExecutor executor =
+                    (ThreadPoolExecutor) field("reportExecutor").get(service);
+
+            // Occupy all five report workers so sendReport is definitely queued.
+            for (int i = 0; i < 5; i++) {
+                executor.execute(() -> {
+                    workersEntered.countDown();
+                    try {
+                        releaseWorkers.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertTrue("all report workers must be blocked before queuing the report",
+                    workersEntered.await(2, TimeUnit.SECONDS));
+
+            field("lastReportTime").setLong(null, 0L);
+            AtomicBoolean inFlight = (AtomicBoolean) field("reportInFlight").get(service);
+            java.util.concurrent.atomic.AtomicInteger reportCount =
+                    (java.util.concurrent.atomic.AtomicInteger) field("reportCount").get(service);
+            int countBefore = reportCount.get();
+
+            Method sendReport = TrackingService.class.getDeclaredMethod(
+                    "sendReport", boolean.class, boolean.class);
+            sendReport.setAccessible(true);
+            sendReport.invoke(service, false, true);
+            assertTrue("report should be queued behind the five blocked workers", inFlight.get());
+
+            controller.destroy();
+            assertTrue("service must be marked destroyed before queued work is released",
+                    field("serviceDestroyed").getBoolean(service));
+
+            releaseWorkers.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (inFlight.get() && System.nanoTime() < deadline) {
+                Thread.sleep(10L);
+            }
+
+            assertFalse("queued report must leave the in-flight gate after destroy", inFlight.get());
+            assertTrue("queued report must not run its report completion path after destroy",
+                    reportCount.get() == countBefore);
+        } finally {
+            releaseWorkers.countDown();
+            if (!controller.get().getClass().isInstance(null)) {
+                // Keep cleanup idempotent if destroy already ran above.
+            }
+            if (!((ExecutorService) field("reportExecutor").get(service)).isTerminated()) {
+                ((ExecutorService) field("reportExecutor").get(service)).shutdownNow();
+            }
         }
     }
 
