@@ -61,14 +61,15 @@
 本轮将范围扩展核对 chat.py、rescue2.py、server2.py 与共享 lan_p2p_core.py，三个 Python 入口的对应文件均在同一生产代码基线上读取。
 
 - Python lan_p2p_core.persist_outgoing_message() 创建的 lan_outbox schema 只有 message_id、sender_scope、sender_peer_id、body、created_at_ms、state、delivery_deadline_ms 等字段；没有 expires_at_ms 或 terminal_reason。代码中未发现 Outbox TTL 过期函数、DELETE FROM lan_outbox 或终态清理调用。ACK 可将状态改为 delivered，终态记录继续留存。
-- load_pending_outgoing_for_peer() 排除 delivered/expired/waiting_peers，但本轮未找到把普通 Outbox 行置为 expired 的保留期限逻辑；不能把 Android LanChatRetryPolicy 的 7 天 TTL 套用到 Python 发送端。
+- Python 端未发现与 Android MAX_PENDING_MESSAGES=200 / MAX_PENDING_BODY_BYTES=8 MiB 等价的待发送行数或正文总量硬上限。MAX_OUTBOX_TARGET_ATTEMPTS=8 只是单目标重试预算，不是存储容量上限；耗尽预算的行仍留在 SQLite。
+- load_pending_outgoing_for_peer() 排除 delivered/expired/waiting_peers，但本轮未找到把普通 Outbox 行置为 expired 的保留期限逻辑；pending/partial 行可在重试预算耗尽后继续留存。不能把 Android LanChatRetryPolicy 的 7 天 TTL 套用到 Python 发送端。
 - chat.py、rescue2.py、server2.py 各自通过 _claim_chat_message() 将 received_chat_messages 的 receiver_scope + sender + message_key 作为复合主键，在发送 ACK 前持久化正文、ID、received_at 和 display_time；同 ID 不同正文会拒绝确认。
 - 三个 Python 入口均未发现 received_chat_messages 的 TTL、删除调用或清理任务；历史 UI 查询只加载最近 100 条，不代表数据库只保留 100 条。
 - Python lan_p2p_core.record_peer() 对 lan_peers 按 receiver_scope + peer_id upsert；list_known_peers() 只返回当前 active lease，而 list_known_peer_snapshot() 返回历史 Peer 身份（含过期/离线）供固定收件人快照使用。未发现 lan_peers 删除调用。
 - Python 分片会话有 30 分钟 TTL 并在读写时惰性清理；这是有界的临时缓存，不应与长期 Outbox/Inbox/Peer 表混为一谈。
 - server2.py 的 pending_commands 有独立 24 小时/按命令类型 TTL 清理；它是远程命令队列，不是 LAN P2P Outbox，也不等于 received_chat_messages 去重清理。
 
-结论：DB-07 是 Android + Python 多端持久化治理问题。Android Outbox 有用户手动终态清理且未自动清理；Python Outbox 没有 7 天 TTL/清理；Android Inbox 与 Python received_chat_messages 都承担持久去重；Python Peer 快照同样保留历史身份。必须按每个存储端分别设计，不能假设共用同一保留期限。
+结论：DB-07 是 Android + Python 多端持久化治理问题。Android Outbox 有待发送容量上限和 7 天 TTL，但终态只有用户手动清理；Python Outbox 既无待发送容量/正文上限，也无 7 天 TTL/清理，重试预算耗尽的行仍可能留存；Android Inbox 与 Python received_chat_messages 都承担持久去重；Python Peer 快照同样保留历史身份。必须按每个存储端分别设计，不能假设共用同一保留期限。
 
 ## 3. 候选策略（未批准，不是实施决定）
 
