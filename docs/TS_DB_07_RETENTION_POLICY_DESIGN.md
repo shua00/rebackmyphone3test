@@ -52,7 +52,7 @@
 
 - LanChatStore 启用了 SQLite WAL。
 - 在 LanChatStore、TrackingService、ChatActivity 中未发现显式 VACUUM、wal_checkpoint 或数据库历史清理调度代码。
-- TS-DB-06 Robolectric 测试中，Outbox 终态删除后 page_count 从 83 降至 26，但 DB 文件大小仍为 339,968 bytes；逻辑页回收不代表文件立即缩小。
+- TS-DB-06 仅覆盖 Android LanChatStore Robolectric：Outbox 终态删除后 page_count 从 83 降至 26，但 DB 文件大小仍为 339,968 bytes；该测试不覆盖 Python SQLite 数据库。逻辑页回收不代表文件立即缩小。
 
 结论：当前不应加入常驻 VACUUM 或主动 checkpoint。若未来确有文件缩容需求，先在设备上测量 DB/WAL 文件大小、freelist、checkpoint 时长、写入阻塞和电量影响，再单独设计。
 
@@ -75,8 +75,8 @@
 
 | 数据 | 当前安全边界 | 候选策略 | 当前决定 |
 |---|---|---|---|
-| Outbox | Pending 不得删除；delivered/expired 已有用户确认清理入口；投递台账不等于聊天历史 | 先保留现有手动清理；若未来需要自动清理，再由产品决定终态保留天数/最大行数，限定终态且分批执行 | 暂不增加自动清理 |
-| Inbox | 复合主键和正文相等性承担持久去重；ID 辅助列表仅 500 条 | 将正文保留与去重墓碑分离：历史正文可按明确期限裁剪，墓碑保留 receiver_scope/sender_peer_id/message_id 及内容摘要，直到协议最大重放期限过后 | 暂不删 Inbox 行；重放期限未定 |
+| Outbox | Android Pending 上限 200 条/8 MiB、TTL 7 天；终态仅用户手动清理。Python Outbox 无行数/正文上限、无 TTL/清理 | 候选：Python 端与 Android 对齐 200 条/8 MiB/7 天；容量满时拒绝新发送或返回背压，绝不淘汰 Pending；终态保留期另行确定 | 暂不实施，先定义跨端策略和测试 |
+| Inbox / received_chat_messages | Android lan_inbox 与 Python received_chat_messages 均以接收范围+发送者+message_id 持久去重并检查正文一致性；均未发现清理；Android UI ID 辅助列表仅 500 条 | 候选：将正文历史与紧凑去重墓碑分离；墓碑保留复合 ID、内容摘要和接收时间，直到所有发送端最大重放期限加安全余量之后 | 暂不删行；先统一发送端重试期限 |
 | Peer | 所有已知 Peer（包括离线）进入新消息收件人快照 | 保留稳定 peer_id；仅在确有需要时单独清理/重建 route cache，不删除身份；分表属于后续 schema 变更 | 不自动删除 Peer |
 | SQLite | WAL 已启用；逻辑空闲页不等于文件立即缩容 | 只做观测；需要时在空闲维护窗口比较 SQLite 自然 checkpoint 与手动维护的成本 | 不加 VACUUM/常驻 checkpoint |
 
@@ -95,7 +95,7 @@
 2. 明确 Inbox 正文历史保留期与去重墓碑保留期是否分离；评估内容摘要碰撞/消息 ID 复用的拒绝语义。
 3. 明确 Outbox 终态投递记录的产品保留期；评估是否继续只提供手动清理，或未来增加低频自动清理。
 4. 对 Peer 身份是否需要“忘记设备”产品入口单独决策；若需要，必须同时定义对新消息 recipient snapshot 的影响。
-5. 在测试仓库隔离分支设计并验证候选清理机制：迟到重复、同 ID 不同正文、500 条 ID 淘汰、Inbox close/reopen、Peer 离线后新消息收件人快照、清理中断/重启、数据库增长与查询延迟。
+5. 在测试仓库隔离分支设计并验证候选清理机制：Android/Python 跨端迟到重复、同 ID 不同正文、500 条 ID 淘汰、Inbox close/reopen、Peer 离线后新消息收件人快照、Pending 容量背压、终态清理中断/重启、数据库增长与查询延迟；TS-DB-06 目前只覆盖 Android Robolectric。
 6. 完成策略评审后，才提出具体隔离实现方案；任何生产实现仍需单独授权并遵循先隔离验证、后同步生产。
 
 ## 6. 当前结论
