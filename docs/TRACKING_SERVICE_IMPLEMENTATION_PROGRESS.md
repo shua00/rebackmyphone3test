@@ -3,7 +3,7 @@
 > 建立日期：2026-12-01  
 > 本文件是 TrackingService 专题的唯一进度接续入口。每批结束、CI 结果变化、审计基线变化或准备中断前更新。  
 > 文档语言：中文；类名、方法名、协议字段、分支名、SHA、CI Run 保留原样。  
-> 当前阶段：TS-DB-07 Python Outbox 容量/TTL 候选已在测试隔离分支 CI 验证；Inbox 墓碑、终态保留、Peer 身份和 SQLite 空间策略仍待决策  
+> 当前阶段：TS-DB-07 已收敛为 Python Outbox 容量/TTL 候选；隔离 CI 通过，Draft PR #2 等待独立审查  
 > 当前代码修改授权：TS-DB-07 仅授权测试仓库隔离分支验证 Python Outbox 200 条/8 MiB/7 天 TTL 候选；生产仓库代码、Inbox/Peer 清理、自动终态清理与 SQLite 维护均未获实现授权。
 
 ---
@@ -126,7 +126,7 @@
 - 归因：本轮两次失败均为测试夹具/测试代码问题（协议元数据构造、移除旧变量残留、单片 fixture 被正确判定 complete）；最终修正使用生产协议编码器生成多片 payload。未发现因此需要修改生产数据库逻辑的证据。
 - 生产仓库/生产代码/生产测试/生产文档：均未修改；未创建生产 PR；未触发生产 CI。
 - 结论：自动化验证通过不等于真机性能验收通过，也不等于已解决 Inbox/Peer/Outbox 历史无限增长。暂不实施自动清理或 VACUUM。
-- 下一步：基于业务保留需求提出最小必要的历史保留/分批清理策略，先评估去重、ACK 恢复、UI 历史和资源成本，再另行申请生产修改授权。
+- 下一步：不扩展历史清理设计；当前只完成 TS-DB-07 Python Outbox 候选的独立审查。其他历史数据保留问题继续登记在 TS-DB-05 风险台账。
 
 
 
@@ -142,21 +142,20 @@
 | TS-DB-04 SQLite 事务原子性 | Outbox+recipient snapshot、ACK、Inbox persist-before-ACK、Fragment assemble/commit/ACK 的事务和幂等路径已静态核对 | NO CONFIRMED DEFECT (static audit) | 断电/强杀进程/磁盘写失败故障注入尚未执行 |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无待发送行数/正文上限、无 TTL/清理；Android Inbox 与 Python received_chat_messages 无清理；Peer 历史行参与收件人快照 | CONFIRMED (static audit) | 由 TS-DB-07 完成跨端容量、保留期限、去重墓碑与 Peer 身份策略设计 |
 | TS-DB-06 存储压力验证 | 测试仓库隔离分支 test/ts-db-06-storage-pressure；Run 46833148923，8/8 Jobs 成功；Android Robolectric 覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 会话上限/TTL；未覆盖 Python DB | VERIFIED (isolated automated CI, Android only) | 生产/真机长期运行、设备性能与 Python DB 压力未验收；Robolectric 数字不可当作手机性能结论 |
-| TS-DB-07 清理策略设计 | Python Outbox 200 条/8 MiB/7 天 TTL 候选最终 CI Run 46855931048 通过（8/8 Jobs）；Python 619 tests（1 skipped），Android testDebugUnitTest 与 Debug/Release APK 成功；Draft PR #2 待独立审查、未合并。Android/Python 均 8 次/epoch、恢复 cooldown 60s，但早期退避不同；接收端未执行 created_at 年龄校验，因此 7 天不能直接作为 Inbox 墓碑删除期 | IN_PROGRESS (Python Outbox candidate verified; replay/tombstone policy pending) | 决定接收端最大消息年龄、旧版 sender 兼容窗口、时钟偏差安全余量和墓碑保留期限；未决前不删除 Inbox 去重记录 |
+| TS-DB-07 Python Outbox 容量/TTL | 测试仓库隔离候选 Run 46855931048，8/8 Jobs；Python 619 tests（1 skipped），Android unit tests 与 Debug/Release APK 成功；Draft PR #2 Open/Draft、未合并，独立审查尚未提交 | VERIFIED (isolated automated CI; independent review pending) | 完成 PR #2 独立审查；生产同步必须另行授权。Inbox/Peer/终态历史/SQLite 空间策略仅登记风险，不纳入本专题 |
 
-### TS-DB-07 当前设计红线
+### TS-DB-07 当前范围与红线
 
-1. 不清理 Pending Outbox；现有 ChatActivity 手动清理仅删除 delivered/expired 投递台账，不删除 chat_history。自动终态保留期限仍未确定。
-2. Inbox 不得仅按 received_at_ms 删除，否则迟到重复消息可能失去 message_id 去重依据；Inbox 复合主键是持久去重事实，SharedPreferences stable-ID 列表最多 500 个且 chat_history 最多 100 行，不能替代长期去重墓碑。
-3. 不按 route lease 过期直接删除 Peer；Android loadKnownPeers() 与 Python list_known_peer_snapshot() 均保留历史 Peer 身份供新消息收件人快照使用，删除行会改变消息收件人语义。
-4. SQLite freelist/page_count 下降不等于 DB 文件立即缩小；不得未经测量就增加 VACUUM、checkpoint 或后台清理任务。
-5. 任何清理均须低优先级、分批、可中断，不阻塞 LAN 快速路径，不增加常驻线程/高频扫描/网络流量。
-6. 现有 Outbox 7 天 TTL 只适用于当前 Outbox 未完成消息策略，不得直接套用到 Inbox 或 Peer。
+1. 本专题只治理 Python Outbox Pending 容量（200 条/8 MiB）与 7 天 TTL 候选；容量满时拒绝新消息，不驱逐已有 Pending。
+2. TTL 到期将未完成消息标记 expired，保留 Outbox/recipient 历史；过期后普通 ACK、分片 ACK 和 bitmap 恢复不得复活消息。
+3. Inbox 去重、Peer 身份、终态 Outbox 历史、SQLite 文件缩容仅保留风险登记，不在 DB-07 设计或实施清理。
+4. 不设计接收端消息年龄拒收、旧版 sender 兼容窗口或 Inbox 墓碑期限；7 天 Outbox TTL 不得推导为 Inbox 可删除期限。
+5. 不修改生产代码。生产同步须另行明确授权，且先完成隔离分支独立审查。
 
 ### 证据边界
 
 - TS-DB-01～04 是当前代码快照上的静态调用链审计结论，不等于动态故障注入通过。
 - TS-DB-06 是隔离测试仓库的 Robolectric/CI 证据，不等于生产分支测试或真机性能验收。
 - TS-DB-05 是长期增长风险确认，不代表已经发生用户数据丢失。
-- TS-DB-07 的 Python Outbox 容量/TTL 仅为测试仓库隔离候选并已通过自动化 CI；不代表生产代码已修改，也不代表 Inbox 墓碑、终态保留、Peer 身份或 SQLite 空间策略已定稿。
+- TS-DB-07 的 Python Outbox 容量/TTL 候选仅在测试仓库隔离分支通过自动化 CI，独立审查待完成；生产代码未修改。Inbox 去重、Peer 身份、终态历史和 SQLite 空间策略只登记风险，不属于 DB-07。
 - 详细审计与候选策略：[TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。已纠正 Outbox 清理调用链：ChatActivity 存在用户确认的手动终态清理，不存在自动清理。
