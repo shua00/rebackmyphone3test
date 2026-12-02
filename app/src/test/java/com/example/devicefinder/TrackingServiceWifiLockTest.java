@@ -289,7 +289,7 @@ public class TrackingServiceWifiLockTest {
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
         try (LocalHttpEndpoint endpoint = new LocalHttpEndpoint(
-                200, "{\\"config\\":{\\"enable_wifi_lock\\":false}}")) {
+                200, "{\"config\":{\"enable_wifi_lock\":false}}")) {
             stopStartupWorker(service);
             WifiManager.WifiLock lock = installServiceWifiLock(service);
             invokeReportWithUrl(service, endpoint.url());
