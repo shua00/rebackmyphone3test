@@ -141,7 +141,7 @@ public class TrackingServiceLifecycleTest {
 
         Thread destroy = new Thread(() -> {
             try {
-                controller.destroy();
+                service.onDestroy();
             } catch (Throwable t) {
                 failure.set(t);
             } finally {
