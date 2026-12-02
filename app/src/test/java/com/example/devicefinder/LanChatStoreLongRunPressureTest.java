@@ -14,7 +14,6 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.net.InetSocketAddress;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 
@@ -184,15 +183,20 @@ public class LanChatStoreLongRunPressureTest {
     @Test
     public void fragmentExpiryIsAppliedOnNextReadAndRemainsBounded() {
         long now = 1_000L;
-        byte[] raw = new byte[]{42};
-        String encoded = Base64.getEncoder().encodeToString(raw);
-        String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        LanP2pFragments.Fragment fixture;
+        try {
+            // Use the production protocol encoder so Base64, byte length, fragment count,
+            // and SHA-256 metadata are guaranteed to describe the same valid payload.
+            fixture = LanP2pFragments.split("x").get(0);
+        } catch (Exception failure) {
+            throw new AssertionError("Unable to create canonical fragment fixture", failure);
+        }
 
         for (int i = 0; i < LanChatStore.MAX_FRAGMENT_SESSIONS; i++) {
             String id = "pressure-fragment-" + i;
             assertEquals("stored", store.storeIncomingFragment(
-                    "android-pressure", "desktop-peer", id, 0, 1, 1,
-                    digest, now, encoded, now));
+                    "android-pressure", "desktop-peer", id, fixture.index, fixture.count,
+                    fixture.totalBytes, fixture.sha256, now, fixture.base64Data, now));
         }
         assertEquals(LanChatStore.MAX_FRAGMENT_SESSIONS,
                 countRows(store.getReadableDatabase(), "lan_chat_fragment_sessions"));
