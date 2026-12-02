@@ -405,7 +405,9 @@ class LanP2PCoreTests(unittest.TestCase):
     def test_network_callback_registration_is_atomic_and_idempotent(self):
         source = Path(__file__).resolve().parents[1] / "app/src/main/java/com/example/devicefinder/TrackingService.java"
         java = source.read_text(encoding="utf-8")
-        method = extract_java_method(java, "private void registerNetworkCallback()")
+        wrapper = extract_java_method(java, "private void registerNetworkCallback()")
+        self.assertIn("registrationGate.runIfOpen(this::registerNetworkCallbackWhileOpen)", wrapper)
+        method = extract_java_method(java, "private void registerNetworkCallbackWhileOpen()")
         self.assertIn("if (networkCallback != null && wifiLanNetworkCallback != null) return;", method)
         self.assertIn("cm.unregisterNetworkCallback(networkCallback)", method)
         self.assertIn("cm.unregisterNetworkCallback(wifiLanNetworkCallback)", method)
@@ -3567,7 +3569,9 @@ class LanP2PCoreTests(unittest.TestCase):
         method = extract_java_method(source, "private void selfHeal()")
         self.assertIn("(networkCallback == null || wifiLanNetworkCallback == null)", method)
         self.assertIn("Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP", method)
-        register = extract_java_method(source, "private void registerNetworkCallback()")
+        wrapper = extract_java_method(source, "private void registerNetworkCallback()")
+        self.assertIn("registrationGate.runIfOpen(this::registerNetworkCallbackWhileOpen)", wrapper)
+        register = extract_java_method(source, "private void registerNetworkCallbackWhileOpen()")
         self.assertIn("Build.VERSION_CODES.N", register)
         self.assertIn("registerNetworkCallback(defaultNetworkRequest, networkCallback)", register)
         self.assertIn("registerNetworkCallback(wifiRequest, wifiLanNetworkCallback)", register)
