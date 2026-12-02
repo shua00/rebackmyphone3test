@@ -2,8 +2,7 @@
 # Build and validation pipeline — LAN P2P v2
 # Android APK compilation is path-gated; docs/changelog-only commits
 # Path-scoped LAN chat route-binding changes are Android build inputs via app/**.
-# The isolated TrackingService WifiLock regression branch is included for test-only validation.
-# do not start this workflow.
+# Isolated TrackingService lifecycle regression branches are included for test-only validation.
 # ============================================================
 name: Build APK
 
@@ -16,6 +15,7 @@ on:
       - "test/trackingservice-wifilock-94f7dcda"
       - "test/trackingservice-wakelock-baseline-3cd9def"
       - "test/trackingservice-wakelock-tsres01-crosscheck"
+      - "test/trackingservice-wakelock-ts-res02-fix"
     paths:
       # Android source and build inputs
       - "app/**"
