@@ -202,7 +202,8 @@ public class LanChatStoreLongRunPressureTest {
                 countRows(store.getReadableDatabase(), "lan_chat_fragment_sessions"));
         assertEquals("rejected", store.storeIncomingFragment(
                 "android-pressure", "desktop-peer", "pressure-fragment-overflow",
-                0, 1, 1, digest, now, encoded, now));
+                fixture.index, fixture.count, fixture.totalBytes, fixture.sha256,
+                now, fixture.base64Data, now));
 
         long expiry = now + 30L * 60L * 1000L;
         assertTrue(store.loadIncomingFragments("android-pressure", "desktop-peer",
