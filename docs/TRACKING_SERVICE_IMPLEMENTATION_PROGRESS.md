@@ -142,7 +142,7 @@
 | TS-DB-04 SQLite 事务原子性 | Outbox+recipient snapshot、ACK、Inbox persist-before-ACK、Fragment assemble/commit/ACK 的事务和幂等路径已静态核对 | NO CONFIRMED DEFECT (static audit) | 断电/强杀进程/磁盘写失败故障注入尚未执行 |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无待发送行数/正文上限、无 TTL/清理；Android Inbox 与 Python received_chat_messages 无清理；Peer 历史行参与收件人快照 | CONFIRMED (static audit) | 由 TS-DB-07 完成跨端容量、保留期限、去重墓碑与 Peer 身份策略设计 |
 | TS-DB-06 存储压力验证 | 测试仓库隔离分支 test/ts-db-06-storage-pressure；Run 46833148923，8/8 Jobs 成功；Android Robolectric 覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 会话上限/TTL；未覆盖 Python DB | VERIFIED (isolated automated CI, Android only) | 生产/真机长期运行、设备性能与 Python DB 压力未验收；Robolectric 数字不可当作手机性能结论 |
-| TS-DB-07 清理策略设计 | 正在只读核对终态 Outbox 清理调用方、UI/history 依赖、Inbox 去重/legacy ID、Peer 身份与 route lease、SQLite WAL/freelist/VACUUM 收益 | IN_PROGRESS (read-only audit/design) | 完成调用链矩阵与保留策略比较后，先在测试仓库隔离分支验证；不直接修改生产 |
+| TS-DB-07 清理策略设计 | 已完成 Android/Python Outbox、接收去重表、Peer 快照和 SQLite 维护入口第一轮只读审计；确认 Android Outbox 手动清理、Python Outbox 无容量/TTL、两端接收去重无清理 | IN_PROGRESS (read-only audit/design) | 统一发送端最大重试/重放期限，确定 Outbox 容量/TTL、终态保留和 Inbox 墓碑期限；再提出隔离验证方案，不改生产 |
 
 ### TS-DB-07 当前设计红线
 
