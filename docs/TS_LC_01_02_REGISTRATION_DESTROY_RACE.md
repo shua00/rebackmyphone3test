@@ -1,3 +1,5 @@
+> **已废弃 / Superseded（2026-12-02）**：本报告对应的隔离分支基于 `feature/lan-p2p-v2-only2`，其 `TrackingService.java` 与生产基线不一致。PR #3 已关闭且未合并；本分支 CI 结果不作为生产等价验证证据。正确的生产等价候选见 [PR #4](https://github.com/shua00/rebackmyphone3test/pull/4)，基于 `test/ts-db-07-python-outbox-bounds`，起始源码 Blob 与生产一致。以下内容仅保留历史记录。
+
 # TS-LC-01 / TS-LC-02：系统回调与定位监听注册/销毁竞态隔离验证
 
 ## 1. 状态与边界
