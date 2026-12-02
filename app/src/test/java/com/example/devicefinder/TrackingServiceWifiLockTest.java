@@ -172,9 +172,6 @@ public class TrackingServiceWifiLockTest {
                     reportCount.get() == countBefore);
         } finally {
             releaseWorkers.countDown();
-            if (!controller.get().getClass().isInstance(null)) {
-                // Keep cleanup idempotent if destroy already ran above.
-            }
             if (!((ExecutorService) field("reportExecutor").get(service)).isTerminated()) {
                 ((ExecutorService) field("reportExecutor").get(service)).shutdownNow();
             }
