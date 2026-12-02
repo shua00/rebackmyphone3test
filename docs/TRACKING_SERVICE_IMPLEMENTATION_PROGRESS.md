@@ -249,3 +249,14 @@
 - Artifact：`app-diagnostic-and-slim-apks`，820,293 bytes，ID `15663451556`。
 - 测试边界：Robolectric 注入注册 API 抛异常，验证状态回滚和重试；不代表 Android OEM/真实设备系统服务异常行为已验证。注册与 Service destroy 真正并发交错、Receiver 在平台调用“部分成功后再抛异常”等情况仍未覆盖。
 - 当前状态：TS-LC-01/02 隔离候选自动化 CI 已通过；独立审查仍未完成，真机/OEM验证未完成。不得据此宣称生产已修复或同步。
+
+
+### TS-LC 注册门闩销毁边界收紧（2026-12-03）
+
+- 复核发现候选 `onDestroy()` 先调用 `super.onDestroy()`、随后才关闭 `ServiceRegistrationGate`。为消除销毁入口已开始但注册门闩仍开放的窗口，调整为首先执行 `registrationGate.close()`，然后调用 `super.onDestroy()`，再继续资源清理。
+- `ServiceRegistrationGate.close()` 与 `runIfOpen()` 使用同一同步锁；若注册先取得锁，注册动作完成后 close 才能返回；若 close 先取得锁，后续注册入口将被拒绝。该机制不引入新线程、定时器或轮询。
+- 调整提交：`296d787a17a8f4b5ee15d8a796ef4d6451dce8fa`。
+- Run `46990351406`（#67）8/8 Jobs 全部成功；Android `testDebugUnitTest`、Debug APK、Slim Release APK 均通过；Python、Linux/Windows 三节点模拟器、Rescue2 模型和 Windows Socket Binding 均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,254 bytes，ID `15664691767`。
+- 证据边界：CI证明该顺序调整在现有 Robolectric/构建测试下通过；未证明真实多线程注册-destroy交错、Android平台服务阻塞/异常、OEM行为及现场资源表现。
+- 当前状态：TS-LC-01/02隔离候选自动化验证持续通过；独立审查和真机/OEM验证仍未完成。生产仓库代码未修改，禁止将隔离候选描述为生产已修复。
