@@ -229,5 +229,5 @@
 - 覆盖顺序 B：timeout Runnable 先执行，再直接投递旧 LocationListener 回调，验证已终态请求不再处理回调且资源字段保持清空。
 - 该测试把 `reportInFlight` 预置为 true，避免真实 report I/O；因此只验证单次定位状态机和资源清理，不验证报告网络请求次数或上报结果。
 - 代码提交 `6449bed12bcb44473d93bc8f15a2538d4f688b48` 的 Run `46984574887`（#64）8/8 Jobs 成功，Android 单元测试、Debug APK、Slim Release APK 均通过；Artifact 819,974 bytes，ID `15661870742`。
-- 为避免用 null Location 冒充成功定位，随后修正为非空 GPS Location 并增加 `lastLocation` 断言；修正提交 `0453b00a78e277f81d497571c5fbcfec14ca6762`，Run `46985323618`（#65）目前除 Android build 外其余 7 个 Jobs 已成功，Android `Build APK` 仍在运行，不能以 Run #64 替代修正后版本的最终验证。
+- 为避免用 null Location 冒充成功定位，随后修正为非空 GPS Location 并增加 `lastLocation` 断言；修正提交 `0453b00a78e277f81d497571c5fbcfec14ca6762`，Run `46985323618`（#65）最终 8/8 Jobs 成功，Android `:app:testDebugUnitTest`、Debug APK、`includeDiagnostics=false` Slim Release APK 均通过。Artifact `app-diagnostic-and-slim-apks`，820,048 bytes，ID `15662725327`。
 - 真实 LocationListener 和 timeout Handler 均指定主 Looper；本测试的两个回调顺序是确定性顺序注入，不是多线程并发测试。真实设备/OEM Handler 调度仍待验证。
