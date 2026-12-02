@@ -198,3 +198,12 @@
 
 - `registerLanHotspotStateReceiver()` 未使用统一门闩，但保留了注册后发布字段、复查 `serviceDestroyed` 并立即 unregister 的闭环；暂未发现需要重复套门闩的证据。
 - `acquireFreshLocation()` 另有一条报告 worker 内部临时 Listener 路径：等待上限为 3 秒，`finally` 中移除 Listener；它不使用 60 秒独立 Handler，也不属于本轮单次定位请求字段。报告执行器在 Service 销毁时使用 `shutdown()`，已接受的 worker 可完成自身清理。该路径目前属于有界 worker-owned 资源，不作为本轮已确认泄漏；后续若改变 report worker 的取消/等待策略，必须重新核对其 Listener 生命周期。
+
+
+### TS-LC 后续入口级回归（2026-12-03）
+
+- 新增测试：`TrackingServiceLifecycleTest.networkCallbackPairUsesPlatformRegistrationAndIsUnregisteredOnDestroy`。
+- 通过 Robolectric `ShadowConnectivityManager` 检查 TrackingService 实际注册的默认网络回调与 Wi-Fi LAN 回调均进入平台回调集合，Service destroy 后两者均注销。
+- CI Run `46980004316`（#58）：8/8 Jobs 成功；Python 619 tests（1 skipped），Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Windows Socket Binding、Android `:app:testDebugUnitTest`、Debug APK、Slim Release APK 均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,021 bytes，ID `15659391620`。
+- 仍未覆盖：第二个 NetworkCallback 注册失败时的故障注入、电池 Receiver 的平台级注册/注销验证、定位成功与 60 秒超时竞争、真实设备/OEM 行为。
