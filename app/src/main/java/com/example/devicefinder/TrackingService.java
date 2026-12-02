@@ -11067,8 +11067,9 @@ public class TrackingService extends Service implements LocationListener {
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
+        // Close the registration fence before any teardown work can race a new platform registration.
         registrationGate.close();
+        super.onDestroy();
         logLifecycle("SERVICE_DESTROY", "isForegroundStarted=" + isForegroundStarted);
         FileLogger.log(this, "SERVICE", "🛑 服务销毁");
         lanDispatchGate.closeService(() -> {
