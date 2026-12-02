@@ -13,10 +13,13 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -112,6 +115,41 @@ public class TrackingServiceWifiLockTest {
                     finished.await(2, TimeUnit.SECONDS));
             worker.join(2000L);
             assertTrue("background worker thread should terminate", !worker.isAlive());
+        }
+    }
+
+    @Test
+    public void rejectedReportSubmissionClearsInFlightAndDoesNotAcquireWifiLock()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try {
+            stopStartupWorker(service);
+
+            WifiManager manager =
+                    (WifiManager) service.getSystemService(Context.WIFI_SERVICE);
+            WifiManager.WifiLock lock = manager.createWifiLock(
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TrackingServiceWifiLockRejectedTest");
+            lock.setReferenceCounted(false);
+            field("wifiLock").set(service, lock);
+
+            // Force the real sendReport path through RejectedExecutionException.
+            // This exercises the production admission/rollback logic without a fake executor.
+            ExecutorService executor = (ExecutorService) field("reportExecutor").get(service);
+            executor.shutdown();
+            field("lastReportTime").setLong(null, 0L);
+
+            Method sendReport = TrackingService.class.getDeclaredMethod(
+                    "sendReport", boolean.class, boolean.class);
+            sendReport.setAccessible(true);
+            sendReport.invoke(service, true, true);
+
+            assertFalse("a rejected report must clear reportInFlight",
+                    ((AtomicBoolean) field("reportInFlight").get(service)).get());
+            assertFalse("a rejected report must not acquire the WifiLock", lock.isHeld());
+        } finally {
+            controller.destroy();
         }
     }
 
