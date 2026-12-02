@@ -3,7 +3,7 @@
 > 建立日期：2026-12-01  
 > 适用范围：Android 端 TrackingService 及其协调的基础运行能力；适用于当前功能和未来扩展  
 > 文档性质：专题治理总纲、长期架构约束与分阶段路线  
-> 当前状态：治理总纲持续维护；TS-RES-01/02 已按各自授权完成指定生产修复；TS-DB-01～04 静态审计完成、TS-DB-06 隔离 CI 通过、TS-DB-05 增长风险确认；TS-DB-07 只读策略设计进行中，未授权生产清理代码  
+> 当前状态：治理总纲持续维护；TS-RES-01/02 已按各自授权完成指定生产修复；TS-DB-01～04 静态审计完成、TS-DB-06 Android 隔离 CI 通过、TS-DB-05 跨端增长风险确认；TS-DB-07 Python Outbox 候选隔离 CI 通过、独立审查待完成；Inbox/Peer/终态历史与 SQLite 空间策略仅登记风险，不纳入 DB-07；未授权生产代码同步  
 > 当前代码基线：分支 `feature/lan-p2p-v2-only`，HEAD `684d65c66b02847b0368051bcda628becfb89419`  
 > 当前目标文件：`app/src/main/java/com/example/devicefinder/TrackingService.java`，Blob SHA `8be30a62c67033284ff141fd04ce508866f11101`，11,161 行（按换行分割计数）
 
@@ -100,7 +100,7 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 | T0 基线与审计归档 | 固定当前分支/文件快照，盘点职责、状态、线程、回调、资源和风险 | 基线记录、风险台账、所有权图 | 文档建立中；需按当前 HEAD 复核审计 |
 | T1 生命周期与资源安全 | 处理销毁竞态、资源释放、异步任务和数据库关闭顺序 | 小批修复、针对性测试、生命周期契约 | 未开始代码修复 |
 | T2 网络感知与 LAN 基础稳定性 | 处理网络状态混淆、无 LAN 路径行为、AP/STA 与 VPN 组合问题 | 网络场景矩阵、路径回归、必要的最小修复 | 未开始代码修复 |
-| T3 数据完整性与后台调度 | 处理历史记录、日志快照、任务队列、HTTP 超时/并发、SQLite 长期存储边界 | TS-DB-01～04 静态审计、TS-DB-06 隔离压力验证已完成；TS-DB-05 增长风险确认，TS-DB-07 策略设计进行中；未开始生产清理代码 |
+| T3 数据完整性与后台调度 | 处理历史记录、日志快照、任务队列、HTTP 超时/并发、SQLite 长期存储边界 | TS-DB-01～04 静态审计、TS-DB-06 隔离压力验证已完成；TS-DB-05 增长风险确认；TS-DB-07 Python Outbox 候选隔离验证通过、待独立审查；未同步生产代码 |
 | T4 安全与远程控制边界 | 盘点密钥、HTTP/TLS、重放、URL/命令输入与服务端兼容 | 安全缺陷清单、兼容迁移方案、回归 | 未开始代码修复 |
 | T5 可测试边界与渐进模块化 | 在真实修改需要下提取薄边界，降低 TrackingService 内部耦合 | 可复用组件、生产路径测试、结构记录 | 未开始 |
 | T6 持续扩展与维护 | 新能力按接入契约逐个加入，持续度量和复盘 | 功能专属设计、权限/资源/数据/测试契约 | 未来阶段 |
@@ -118,9 +118,13 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 | TS-DB-04 事务原子性 | 静态未确认事务缺陷；断电/强杀/磁盘失败待注入 | T1/T3 | NO CONFIRMED DEFECT (static audit) |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无容量上限/TTL；两端接收去重表无清理；Peer 历史身份长期保留 | T3 | CONFIRMED (static audit) |
 | TS-DB-06 存储压力验证 | Android Robolectric 隔离 CI 通过；Python DB 与设备级长期运行未验收 | T3 | VERIFIED (isolated automated CI, Android only) |
-| TS-DB-07 清理策略设计 | 已完成 Android/Python 第一轮调用链审计；待统一重试/重放上限、Outbox 容量/保留期限、Inbox 去重墓碑和 Peer 身份策略 | T3 | IN_PROGRESS (read-only audit/design) |
+| TS-DB-07 Python Outbox 容量与 TTL | Python Outbox 200 条/8 MiB/7 天 TTL 候选在测试仓库隔离 CI Run 46855931048 通过（8/8 Jobs，Python 619 tests，1 skipped；Android unit tests 与 Debug/Release APK 成功） | T3 | VERIFIED (isolated automated CI; independent review pending) |
 
-**专项执行顺序：** 先完成 TS-DB-07 只读调用链/产品语义审计与策略比较；再在测试仓库隔离分支实现压力/回归验证；只有验证和独立审查通过且获得单独授权后，才考虑同步生产。当前不得直接在生产加入自动清理、VACUUM 或新的常驻任务。
+**专项执行顺序：** TS-DB-07 已收敛为 Python Outbox 容量与 TTL 候选治理。测试仓库隔离候选 CI 已通过，下一步仅完成 Draft PR #2 独立审查；如发现问题，只在隔离分支修复并重跑 CI。生产同步需另行取得明确授权。Inbox 去重/迟到重放、Peer 身份、终态 Outbox 历史和 SQLite 空间维护只登记为 TS-DB-05 相关风险，不作为本专题的后续设计或实现任务。
+
+数据库治理继续保持以下不变量：Pending Outbox 不得因容量压力被驱逐；过期消息不能被迟到 ACK/分片 ACK 复活；接收端去重事实与 Peer 身份不得因本专题被清理；本专题不增加常驻线程、定时扫描或 SQLite 维护任务。
+
+TS-DB-07 当前范围、候选实现和 CI 证据详见 [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。
 
 数据库治理必须保持以下不变量：Pending Outbox 不删除；Inbox 去重与 ACK 恢复不被破坏；Peer 身份不与短期 route lease 混为一谈；清理任务低优先级、分批、可中断，不阻塞 LAN 快速路径；保留期限由产品语义决定，不得把 Outbox 7 天 TTL 泛化到 Inbox/Peer。
 

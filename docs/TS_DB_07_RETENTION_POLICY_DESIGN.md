@@ -1,7 +1,7 @@
 # TS-DB-07：SQLite 历史保留与清理策略审计
 
 > 日期：2026-12-02
-> 状态：IN_PROGRESS（只读调用链审计与候选策略；未批准实现）
+> 状态：IN_PROGRESS（Python Outbox 候选已通过隔离 CI；待独立审查）
 > 代码审计基线：生产分支 feature/lan-p2p-v2-only，HEAD 684d65c66b02847b0368051bcda628becfb89419
 > 文件基线：LanChatStore.java 976899b9ad71e3a817455814eb155b6748e64308；TrackingService.java 8be30a62c67033284ff141fd04ce508866f11101；ChatActivity.java 51c0e7c3cb589d7e552584fe867e08cb98f24d25
 > Python 端基线：lan_p2p_core.py 4a88d97316b09e64662001592de1b902d457549c；chat.py a52f3fec6ee8e3d13955513bd99b5cc168c4c87c；server2.py 72b4709d5a78583af022e0e034a161dc44978d91；rescue2.py 80817b4dfb5b5e39d197c0d627440f62950abaab
@@ -9,9 +9,11 @@
 
 ## 1. 目标与非目标
 
-目标是确认 Outbox、Inbox、Peer 与 SQLite 文件空间的真实清理入口和产品语义，提出不会破坏消息投递、去重、历史展示和收件人快照的最小策略。
+本专题范围已收敛为：**在测试仓库隔离分支验证 Python LAN P2P Outbox 的容量与过期边界**，目标与 Android 现有策略对齐（Pending 最多 200 条、正文总量 8 MiB、TTL 7 天），并验证容量并发、旧库迁移、过期 ACK/分片 ACK 不复活及历史保留。
 
-本阶段只读，不修改 Java、测试、数据库 Schema、协议或 UI；不新增自动清理任务、VACUUM、checkpoint 或后台线程。Robolectric 压力结果不能替代真机性能结论。
+Inbox/received_chat_messages、Peer 身份、Outbox 终态历史、SQLite 文件缩容等内容仅作为 TS-DB-05 已识别风险的背景登记；本专题不设计或实施这些数据的清理策略，不修改接收端消息年龄协议，不增加 VACUUM、checkpoint、自动清理任务或后台线程。
+
+生产代码不在本专题授权范围内。候选实现仅在测试仓库隔离分支；CI 通过不等于生产同步或真机验收。
 
 ## 2. 源码调用链审计结果
 
@@ -69,16 +71,16 @@
 - Python 分片会话有 30 分钟 TTL 并在读写时惰性清理；这是有界的临时缓存，不应与长期 Outbox/Inbox/Peer 表混为一谈。
 - server2.py 的 pending_commands 有独立 24 小时/按命令类型 TTL 清理；它是远程命令队列，不是 LAN P2P Outbox，也不等于 received_chat_messages 去重清理。
 
-结论：DB-07 是 Android + Python 多端持久化治理问题。Android Outbox 有待发送容量上限和 7 天 TTL，但终态只有用户手动清理；Python Outbox 既无待发送容量/正文上限，也无 7 天 TTL/清理，重试预算耗尽的行仍可能留存；Android Inbox 与 Python received_chat_messages 都承担持久去重；Python Peer 快照同样保留历史身份。必须按每个存储端分别设计，不能假设共用同一保留期限。
+结论：上述多端表结构和清理现状属于 DB-05 风险背景。DB-07 仅处理 Python Outbox 待发送容量与 TTL 候选，不扩展为 Android/Python 全表清理或跨端保留期限设计。
 
 ## 3. 候选策略（未批准，不是实施决定）
 
 | 数据 | 当前安全边界 | 候选策略 | 当前决定 |
 |---|---|---|---|
-| Outbox | Android Pending 上限 200 条/8 MiB、TTL 7 天；终态仅用户手动清理。Python Outbox 无行数/正文上限、无 TTL/清理 | 候选：Python 端与 Android 对齐 200 条/8 MiB/7 天；容量满时拒绝新发送或返回背压，绝不淘汰 Pending；终态保留期另行确定 | 暂不实施，先定义跨端策略和测试 |
-| Inbox / received_chat_messages | Android lan_inbox 与 Python received_chat_messages 均以接收范围+发送者+message_id 持久去重并检查正文一致性；均未发现清理；Android UI ID 辅助列表仅 500 条 | 候选：将正文历史与紧凑去重墓碑分离；墓碑保留复合 ID、内容摘要和接收时间，直到所有发送端最大重放期限加安全余量之后 | 暂不删行；先统一发送端重试期限 |
-| Peer | 所有已知 Peer（包括离线）进入新消息收件人快照 | 保留稳定 peer_id；仅在确有需要时单独清理/重建 route cache，不删除身份；分表属于后续 schema 变更 | 不自动删除 Peer |
-| SQLite | WAL 已启用；逻辑空闲页不等于文件立即缩容 | 只做观测；需要时在空闲维护窗口比较 SQLite 自然 checkpoint 与手动维护的成本 | 不加 VACUUM/常驻 checkpoint |
+| Outbox | Python 生产基线无待发送容量/正文上限和 TTL；Android 已有 200 条/8 MiB/7 天策略 | 测试仓库隔离候选与 Android 对齐；容量不足拒绝新消息，不驱逐 Pending；过期只标记终态并保留历史 | 候选已实现并通过隔离 CI；待独立审查 |
+| Inbox / received_chat_messages | 持久去重事实；接收端当前未强制消息年龄上限 | 不在 DB-07 设计或实施清理；仅保留现状和风险记录 | 不属于本专题；不删行 |
+| Peer | 历史身份参与新消息收件人快照 | 本专题不设计或实施 Peer 清理 | 不属于本专题；保留现状 |
+| SQLite 空间维护 | WAL 已启用；逻辑空闲页不等于文件立即缩容 | 本专题不增加 VACUUM、checkpoint 或自动维护任务 | 不属于本专题 |
 
 ## 4. 必须保持的不变量
 
@@ -89,17 +91,53 @@
 5. 保留期限由产品语义和协议重放上限决定；现有 Outbox 7 天 TTL 不自动适用于 Inbox/Peer。
 6. 用户清空聊天展示历史不等于允许删除 Inbox 去重事实。
 
-## 5. 下一步需要完成的决策/验证
+## 5. 本专题下一步与停止边界
 
-1. 确认所有受支持发送端的最大重试/迟到重放期限，验证 7 天 Outbox TTL 是否为所有 v2 发送端共同上限；不能只凭 Android 单端实现推断所有客户端。
-2. 明确 Inbox 正文历史保留期与去重墓碑保留期是否分离；评估内容摘要碰撞/消息 ID 复用的拒绝语义。
-3. 明确 Outbox 终态投递记录的产品保留期；评估是否继续只提供手动清理，或未来增加低频自动清理。
-4. 对 Peer 身份是否需要“忘记设备”产品入口单独决策；若需要，必须同时定义对新消息 recipient snapshot 的影响。
-5. 在测试仓库隔离分支设计并验证候选清理机制：Android/Python 跨端迟到重复、同 ID 不同正文、500 条 ID 淘汰、Inbox close/reopen、Peer 离线后新消息收件人快照、Pending 容量背压、终态清理中断/重启、数据库增长与查询延迟；TS-DB-06 目前只覆盖 Android Robolectric。
-6. 完成策略评审后，才提出具体隔离实现方案；任何生产实现仍需单独授权并遵循先隔离验证、后同步生产。
+1. 对测试仓库 Draft PR #2 的 Python Outbox 候选代码进行独立审查，重点检查事务边界、容量计算、TTL 惰性结算、旧库迁移、幂等重试和迟到 ACK/分片 ACK。
+2. 若独立审查发现问题，只在测试仓库隔离分支修复，并重跑受影响测试及完整 CI；若无问题，记录审查结论。
+3. PR 保持未合并状态，直至独立审查完成。生产同步必须另行取得用户明确授权，继续遵循“先隔离验证、后同步生产”。
+4. Inbox 去重、Peer 身份、终态 Outbox 历史和 SQLite 空间维护继续留在 TS-DB-05 风险台账；不作为 DB-07 阻塞项，不在本专题新增实现。
 
-## 6. 当前结论
+**DB-07 完成标准：** Python Outbox 候选通过隔离 CI（已完成）、独立审查结论闭环、文档/PR 状态一致。生产同步与真机验收不属于本专题自动完成条件。
 
-TS-DB-07 已完成 Android 与 Python 两端 Outbox、Inbox/received_chat_messages、Peer 快照和 SQLite 空间维护入口的第一轮只读审计。最重要的修正是：Android Outbox 有用户确认的手动终态清理；Python Outbox 和两端接收去重表没有发现长期清理；Peer 历史身份参与固定收件人快照。
+## 6. Python Outbox 容量/TTL 候选实现（仅测试仓库隔离验证）
 
-状态仍为 IN_PROGRESS（read-only audit/design）。保留期限、去重墓碑期限、Peer 忘记语义尚未定稿；没有实施任何清理代码或数据库迁移。
+- 隔离分支：`test/ts-db-07-python-outbox-bounds`；最终单提交候选代码/测试快照 HEAD：`7a8bf2e15e7bcd91daaad92d7c8755f2a30cd780`。
+- 为便于独立审查，Python Outbox 实现与专项测试已整理为一个代码提交；PR #2 还包含后续治理文档同步，当前 Open/Draft、未合并。
+- 候选常量：Pending 最多 200 条；正文 UTF-8 字节总量最多 8 MiB；每条消息 TTL 7 天。
+- 容量检查与 Outbox 新记录写入处于同一个 `BEGIN IMMEDIATE` 事务，按所有非 delivered/expired 行计数并累计正文 UTF-8 字节；包含 waiting_peers 等仍未终结状态。容量不足或单条正文超限时拒绝新消息，不淘汰任何 Pending。
+- 新增 `expires_at_ms`、`terminal_reason` 的向前兼容 Schema migration，并为 expiry 查询建立索引。旧库迁移时按既有 `created_at_ms` 回填到期时间；新消息从首次本地持久入队时刻开始 TTL（当前三个 Python 发送入口均在持久化前即时生成 created_at_ms，因此正常发送路径与 Android 的 7 天窗口对齐）。
+- 到期只将未终结记录标记为 `expired` / `terminal_reason='ttl'`；保留 Outbox 正文和 recipient target 历史，不删除记录。过期检查惰性执行于入队、启动 Schema 初始化、重试选择/尝试、发现窗口、ACK 和分片 ACK bitmap 读取路径，不新增后台线程或定时扫描。
+- 过期后禁止普通 ACK、分片 ACK、bitmap 恢复及后续分片重发复活消息；重复提交相同 message_id/内容仍幂等，不扩大原收件人快照。
+- 新增 8 个专项测试：200 条边界与并发竞争、8 MiB UTF-8 字节边界、单条超限、终态容量回收、TTL 与历史保留、过期 ACK/分片 ACK 阻断、旧库迁移、满容量幂等重试。
+- 最终 CI：Run [46855931048](https://github.com/shua00/rebackmyphone3test/actions/runs/46855931048)，验证提交 HEAD `7a8bf2e15e7bcd91daaad92d7c8755f2a30cd780`，8/8 Jobs 成功。Python 全套 619 tests，1 skipped，其余通过；Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 reference model 均通过；Android `testDebugUnitTest`、Debug APK、Release APK（`includeDiagnostics=false`）均成功。Artifact `app-diagnostic-and-slim-apks`：817,685 bytes，ID `15591168424`。
+- 审查入口：[测试仓库 Draft PR #2](https://github.com/shua00/rebackmyphone3test/pull/2)，当前 Open/Draft、mergeable；尚未合并，独立审查待完成。
+- 该实现仍是测试仓库候选；生产仓库 Python Outbox 仍未具备这些上限和 TTL，未同步任何生产代码。
+
+## 8. 相关接收端风险核对（只读背景，不属于 DB-07 实施范围）
+
+### 8.1 发送端重试预算与最长发送窗口
+
+- Android：`LanChatRetryPolicy.OUTBOX_MESSAGE_TTL_MS=7 天`，以 Outbox 的 `created_at_ms` 计算到期时间；TrackingService 同时安排最早到期任务，并在 retry scan 中再次执行过期结算。单个 retry epoch 最多 8 次自动发送；网络/Peer 恢复事件可在 60 秒 cooldown 后重新开启预算，因此“8 次”不是整个 7 天窗口内的总发送次数。7 天 TTL 才是当前 Android Outbox 的发送上限。
+- Python：现有 `MAX_OUTBOX_TARGET_ATTEMPTS=8`、`OUTBOX_RETRY_RECOVERY_COOLDOWN_MS=60s`；`prepare_outgoing_peer_recovery()` 会在真实恢复事件后重置耗尽预算。隔离候选增加 7 天 Outbox TTL，因此候选在发送窗口上与 Android 对齐；生产 Python 代码尚未同步，旧生产发送端目前仍没有 TTL。
+- 重试退避细节并不完全相同：Android 每次完成发送后的间隔为 250ms、250ms、10s、20s、40s、之后 60s；Python 当前查询使用 1.5s、4s、10s、20s、40s、之后 60s。两者上限和恢复 cooldown 一致，但前两次重试延迟不同。这影响短时送达延迟，不改变 7 天最大 Outbox 窗口；本批不擅自调整。
+- server2 的 HTTP `chat_msg` fallback 在 `pending_commands` 中使用普通指令默认 24h TTL；它是与 LAN P2P Outbox 分离的 fallback 队列，期限短于 7 天，不可将其误当成接收去重保留期限。
+
+### 8.2 接收端没有强制执行 7 天消息年龄上限
+
+- Android `LanP2pProtocol` 对 `created_at_ms` 只做非负整数/范围校验；`LanChatStore.storeIncoming()` 不检查消息年龄，按 `receiver_scope + sender_peer_id + message_id` 持久去重。
+- Python `_validate_packet_schema()` 同样只校验 `created_at_ms` 是整数；三个入口的 `_claim_chat_message()` 不检查年龄，按 `receiver_scope + sender + message_key` 持久去重。
+- 当前接收端均没有“超过 7 天拒收”的协议规则；接收去重记录也没有 TTL。协议包没有独立的 `expires_at_ms` 字段。
+- 因此，发送端 7 天 Outbox TTL 只能约束遵守当前 Outbox 实现的发送端；它不能单独证明接收端在 7 天后删除去重墓碑是安全的。旧生产 Python sender 尚无 TTL，老版本安装包、时钟偏差和外部/手工重放也尚无统一边界。
+
+### 8.3 非本专题范围：Inbox 迟到重放与去重保留风险
+
+只读审计已确认 Android/Python 接收端当前均未强制执行 created_at 最大年龄拒收；旧生产 Python sender 也尚无本候选的 Outbox TTL。因此，不能把发送端 7 天 TTL 推导为 Inbox 去重记录可在 7 天后删除。
+
+该事实仅作为风险边界记录：**DB-07 不决定接收端最大消息年龄、旧版 sender 兼容窗口、时钟偏差余量或 Inbox 墓碑保留期限，也不实施 Inbox 删除。** 如未来产品需求确实要求清理 Inbox，应另立有明确目标和验收标准的专题，不由本次 Outbox 治理自动触发。
+
+## 7. 当前结论
+
+TS-DB-07 已完成 Android 与 Python 两端 Outbox、Inbox/received_chat_messages、Peer 快照和 SQLite 空间维护入口的第一轮只读审计；并完成 Python Outbox 容量/TTL 候选的隔离实现与自动化验证。Android Outbox 仍只有用户确认的手动终态清理；两端接收去重表和 Peer 历史仍没有安全清理策略。
+
+状态仍为 IN_PROGRESS（跨端保留策略设计/隔离验证进行中）。本轮只验证 Python Outbox 容量/TTL，不代表 Inbox 墓碑、终态历史保留、Peer 身份策略或 SQLite 空间回收已完成；也不代表生产代码已修改。
