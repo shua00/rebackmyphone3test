@@ -4,8 +4,8 @@
 > 适用范围：Android 端 TrackingService 及其协调的基础运行能力；适用于当前功能和未来扩展  
 > 文档性质：专题治理总纲、长期架构约束与分阶段路线  
 > 当前状态：治理计划已获批准；本提交仅建立文档体系，尚未授权或实施生产代码修改  
-> 当前代码基线：分支 `feature/lan-p2p-v2-only`，HEAD `a5b4e36be4a02fe3b1bd460252f423ba82a34566`  
-> 当前目标文件：`app/src/main/java/com/example/devicefinder/TrackingService.java`，Blob SHA `3cd9def09d8f63c1e46cc0df13dba9814e1c67ea`，11,161 行（按换行分割计数）
+> 当前代码基线：分支 `feature/lan-p2p-v2-only`，HEAD `684d65c66b02847b0368051bcda628becfb89419`  
+> 当前目标文件：`app/src/main/java/com/example/devicefinder/TrackingService.java`，Blob SHA `8be30a62c67033284ff141fd04ce508866f11101`，11,161 行（按换行分割计数）
 
 ---
 
@@ -100,12 +100,29 @@ R-08 既定约束继续有效：WINDOW 单策略；发现窗口可配置；窗�
 | T0 基线与审计归档 | 固定当前分支/文件快照，盘点职责、状态、线程、回调、资源和风险 | 基线记录、风险台账、所有权图 | 文档建立中；需按当前 HEAD 复核审计 |
 | T1 生命周期与资源安全 | 处理销毁竞态、资源释放、异步任务和数据库关闭顺序 | 小批修复、针对性测试、生命周期契约 | 未开始代码修复 |
 | T2 网络感知与 LAN 基础稳定性 | 处理网络状态混淆、无 LAN 路径行为、AP/STA 与 VPN 组合问题 | 网络场景矩阵、路径回归、必要的最小修复 | 未开始代码修复 |
-| T3 数据完整性与后台调度 | 处理历史记录、日志快照、任务队列、HTTP 超时/并发和缓存边界 | 数据回归、资源预算和任务调度验证 | 未开始代码修复 |
+| T3 数据完整性与后台调度 | 处理历史记录、日志快照、任务队列、HTTP 超时/并发、SQLite 长期存储边界 | TS-DB-01～04 静态审计、TS-DB-06 隔离压力验证已完成；TS-DB-05 增长风险确认，TS-DB-07 策略设计进行中；未开始生产清理代码 |
 | T4 安全与远程控制边界 | 盘点密钥、HTTP/TLS、重放、URL/命令输入与服务端兼容 | 安全缺陷清单、兼容迁移方案、回归 | 未开始代码修复 |
 | T5 可测试边界与渐进模块化 | 在真实修改需要下提取薄边界，降低 TrackingService 内部耦合 | 可复用组件、生产路径测试、结构记录 | 未开始 |
 | T6 持续扩展与维护 | 新能力按接入契约逐个加入，持续度量和复盘 | 功能专属设计、权限/资源/数据/测试契约 | 未来阶段 |
 
 阶段顺序可依据经复核的风险调整，但不能跳过基线、风险说明和回归证据。发现高危安全或数据损坏风险时，可提前处理，但必须单独记录其对 LAN P2P 的影响。
+
+
+### 6.1 数据库生命周期与长期存储专项路线（TS-DB-01～TS-DB-07）
+
+| 专题 | 治理结论 | 归属阶段 | 当前状态/门槛 |
+|---|---|---|---|
+| TS-DB-01 Store 关闭等待 | reportExecutor 报告路径未发现直接 Store 访问；保留 Listener/Store 关闭边界动态核验 | T1/T3 | NO CONFIRMED DEFECT (static audit) |
+| TS-DB-02 销毁与延迟任务 | 静态未确认销毁后重新入队缺陷；Handler 窗口需故障注入 | T1 | NO CONFIRMED DEFECT (static audit) |
+| TS-DB-03 Store 引用与关闭 | 静态未确认引用发布/关闭缺陷；DB-LC-01 动态边界待测 | T1 | NO CONFIRMED DEFECT (static audit) |
+| TS-DB-04 事务原子性 | 静态未确认事务缺陷；断电/强杀/磁盘失败待注入 | T1/T3 | NO CONFIRMED DEFECT (static audit) |
+| TS-DB-05 长期存储增长 | Outbox 终态历史、Inbox、Peer 存在长期增长风险 | T3 | CONFIRMED (static audit) |
+| TS-DB-06 存储压力验证 | 隔离测试分支 CI 通过；设备级长期运行未验收 | T3 | VERIFIED (isolated automated CI) |
+| TS-DB-07 清理策略设计 | 先完成调用链、UI/history、去重和 Peer 身份边界，再决定最小清理方案 | T3 | IN_PROGRESS (read-only audit/design) |
+
+**专项执行顺序：** 先完成 TS-DB-07 只读调用链/产品语义审计与策略比较；再在测试仓库隔离分支实现压力/回归验证；只有验证和独立审查通过且获得单独授权后，才考虑同步生产。当前不得直接在生产加入自动清理、VACUUM 或新的常驻任务。
+
+数据库治理必须保持以下不变量：Pending Outbox 不删除；Inbox 去重与 ACK 恢复不被破坏；Peer 身份不与短期 route lease 混为一谈；清理任务低优先级、分批、可中断，不阻塞 LAN 快速路径；保留期限由产品语义决定，不得把 Outbox 7 天 TTL 泛化到 Inbox/Peer。
 
 ## 7. 每批任务的工程流程
 
