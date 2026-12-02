@@ -3,8 +3,8 @@
 > 建立日期：2026-12-01  
 > 审计范围：仅 `app/src/main/java/com/example/devicefinder/TrackingService.java`  
 > 基线分支：`feature/lan-p2p-v2-only`  
-> 基线 HEAD：`a5b4e36be4a02fe3b1bd460252f423ba82a34566`  
-> 基线文件 Blob：`3cd9def09d8f63c1e46cc0df13dba9814e1c67ea`  
+> 当前复核基线 HEAD：`684d65c66b02847b0368051bcda628becfb89419`（生产分支）  
+> 当前 TrackingService Blob：`8be30a62c67033284ff141fd04ce508866f11101`  
 > 文件规模：11,161 行（按换行分割计数）  
 > 状态说明：本表将前序静态审计结论作为待复核线索登记；由于部分结论来自先前分段读取，实施前必须在上述准确快照上重新定位代码、调用链和相关测试。此台账不是对当前运行时行为的完整证明。
 
@@ -32,7 +32,13 @@
 |---|---|---|---|---|---|
 | TS-LC-01 | NetworkCallback/Receiver/LocationListener 注册与 Service 销毁竞态 | 高 | E1（历史静态审计） | NEEDS_REVALIDATION | T1 |
 | TS-LC-02 | 临时 LocationListener 未纳入统一销毁清理 | 中 | E1 | NEEDS_REVALIDATION | T1 |
-| TS-DB-01 | LanChatStore 关闭等待未覆盖 reportExecutor 中的潜在写入 | 高 | E1；需确认真实写入调用链和关闭顺序 | NEEDS_REVALIDATION | T1 |
+| TS-DB-01 | Store 关闭等待是否遗漏 reportExecutor 数据库写入 | 低（仅保留动态边界核验） | E2：检查 sendReport()/flushPendingReports() 及 TrackingService 内 Store 直接引用，未发现 reportExecutor 报告路径访问 LanChatStore | NO CONFIRMED DEFECT (static audit)；DB-LC-01 监听线程退出/Store 关闭边界仍待动态验证 | T1/T3 |
+| TS-DB-02 | Service 销毁与延迟任务重新入队/执行器关闭竞态 | 低（动态边界待验证） | E2：核对销毁顺序、Scheduler/执行器关闭、各类任务拒绝处理及 Fragment ACK 提交拒绝后的状态清理 | NO CONFIRMED DEFECT (static audit)；Handler postDelayed 检查与提交之间窗口待动态验证 | T1 |
+| TS-DB-03 | Store 引用发布/清空、旧新 Service helper 交叠及 Listener 退出边界 | 中（边界待验证） | E2：lanChatStore 为 volatile；LAN DB 执行器/Scheduler drain 后清空引用并 close；reportExecutor 无直接 Store 引用 | NO CONFIRMED DEFECT (static audit)；DB-LC-01 listener thread join 超时后是否仍处于同步 DB 操作待动态验证 | T1 |
+| TS-DB-04 | Outbox/ACK/Inbox/Fragment SQLite 事务原子性与崩溃恢复 | 中（故障注入未做） | E2：检查 enqueue/recipient snapshot、ACK、Inbox persist-before-ACK、fragment assemble/commit/ACK 事务及幂等路径 | NO CONFIRMED DEFECT (static audit)；断电、强杀进程、磁盘写失败未验证 | T1/T3 |
+| TS-DB-05 | Outbox 终态历史、Inbox 与 Peer 表长期增长 | 高 | E2：Outbox 有容量/TTL，但终态清理 API 未发现生产调用；Inbox/Peer 未见容量/保留期限/自动清理 | CONFIRMED (static audit)；长期存储增长风险，尚无清理实现 | T3 |
+| TS-DB-06 | SQLite 长期运行/存储压力验证 | 中 | E3：隔离分支 Run 46833148923 completed/success，8/8 Jobs；Outbox 600、Inbox 800、Peer 300、Fragment 32 上限/TTL 测试通过 | VERIFIED (isolated automated CI)；生产同步、真机长期运行/性能验收未执行 | T3 |
+| TS-DB-07 | 历史保留、去重墓碑、Peer 身份/路由缓存及 SQLite 空间回收策略 | 中（设计进行中） | E1/E2：已形成策略约束；尚需核对 Outbox 清理调用链/UI history、Inbox/legacy 去重 ID、Peer 消费方及 WAL/freelist 行为 | IN_PROGRESS (read-only audit/design)；未实施清理策略或生产代码 | T3 |
 | TS-RES-01 | WifiLock 延迟释放任务可能释放后续任务持有的锁 | 中 | E1；需确认引用计数、获取/释放路径 | NEEDS_REVALIDATION | T1 |
 | TS-RES-02 | Listener 已运行分支可能形成周期性自触发/重试 | 中 | E1；需确认 Handler 取消、健康检查和触发源 | NEEDS_REVALIDATION | T1/T2 |
 | TS-NET-01 | 无可用 LAN 路径 sentinel 与 Lease 捕获/发布逻辑可能冲突 | 高 | E1；历史审计定位到 stale Lease 异常路径 | NEEDS_REVALIDATION | T2 |
