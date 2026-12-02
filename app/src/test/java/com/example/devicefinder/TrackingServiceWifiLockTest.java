@@ -459,38 +459,46 @@ public class TrackingServiceWifiLockTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
-        InFlightWorker worker = null;
-        try {
-            stopStartupWorker(service);
-            worker = startInFlightWorker(service);
-            resetAlarmTriggerThrottle();
+        try (LocalHttpEndpoint endpoint = new LocalHttpEndpoint(500, "")) {
+            try {
+                stopStartupWorker(service);
+                WifiManager.WifiLock lock = installServiceWifiLock(service);
+                invokeReportWithUrl(service, endpoint.url());
+                endpoint.awaitRequest();
 
-            ThreadPoolExecutor executor =
-                    (ThreadPoolExecutor) field("reportExecutor").get(service);
-            long taskCountBefore = executor.getTaskCount();
-            int queueSizeBefore = executor.getQueue().size();
-            int reportCountBefore =
-                    ((java.util.concurrent.atomic.AtomicInteger)
-                            field("reportCount").get(service)).get();
+                assertTrue("real report must be active and hold WifiLock",
+                        lock.isHeld());
+                ThreadPoolExecutor executor =
+                        (ThreadPoolExecutor) field("reportExecutor").get(service);
+                long taskCountBefore = executor.getTaskCount();
+                int queueSizeBefore = executor.getQueue().size();
+                int reportCountBefore =
+                        ((java.util.concurrent.atomic.AtomicInteger)
+                                field("reportCount").get(service)).get();
 
-            Intent alarm = new Intent(service, TrackingService.class);
-            alarm.setAction("ACTION_ALARM_TRIGGER");
-            service.onStartCommand(alarm, 0, 1);
+                resetAlarmTriggerThrottle();
+                field("lastReportTime").setLong(null, 0L);
+                Intent alarm = new Intent(service, TrackingService.class);
+                alarm.setAction("ACTION_ALARM_TRIGGER");
+                service.onStartCommand(alarm, 0, 1);
 
-            assertTrue("the original report must remain marked in flight",
-                    ((AtomicBoolean) field("reportInFlight").get(service)).get());
-            assertTrue("an alarm during an in-flight report must not submit another task",
-                    executor.getTaskCount() == taskCountBefore);
-            assertTrue("an alarm during an in-flight report must not add a queued task",
-                    executor.getQueue().size() == queueSizeBefore);
-            assertTrue("an alarm during an in-flight report must not complete another report",
-                    ((java.util.concurrent.atomic.AtomicInteger)
-                            field("reportCount").get(service)).get() == reportCountBefore);
-            assertTrue("the original report worker must still be active",
-                    worker.finished.getCount() == 1);
-        } finally {
-            if (worker != null) worker.finish();
-            controller.destroy();
+                assertTrue("the original real report must remain marked in flight",
+                        ((AtomicBoolean) field("reportInFlight").get(service)).get());
+                assertTrue("alarm must not submit a duplicate report task",
+                        executor.getTaskCount() == taskCountBefore);
+                assertTrue("alarm must not add a duplicate queued task",
+                        executor.getQueue().size() == queueSizeBefore);
+                assertTrue("alarm must not complete an additional report",
+                        ((java.util.concurrent.atomic.AtomicInteger)
+                                field("reportCount").get(service)).get() == reportCountBefore);
+
+                endpoint.sendResponse();
+                awaitReportFinished(service);
+                assertFalse("real report should release WifiLock after completion",
+                        lock.isHeld());
+            } finally {
+                controller.destroy();
+            }
         }
     }
 
