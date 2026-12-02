@@ -5,6 +5,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowConnectivityManager;
+import org.robolectric.shadows.ShadowApplication;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
@@ -1148,6 +1149,40 @@ public class TrackingServiceLifecycleTest {
 
         assertTrue("Service Destroy must unregister both platform callbacks",
                 shadow.getNetworkCallbacks().isEmpty());
+    }
+
+    @Test
+    public void batteryReceiverIsRegisteredAndUnregisteredWithServiceLifecycle()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        ShadowApplication shadowApplication = Shadows.shadowOf(service.getApplication());
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            if (field(service, "batteryMonitor") == null) {
+                Method register = TrackingService.class.getDeclaredMethod("registerBatteryMonitor");
+                register.setAccessible(true);
+                register.invoke(service);
+            }
+            Object receiver = field(service, "batteryMonitor");
+            assertNotNull("battery receiver must be published", receiver);
+            assertTrue("battery receiver must be registered with the application context",
+                    shadowApplication.getRegisteredReceivers().stream()
+                            .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == receiver));
+        } finally {
+            controller.destroy();
+        }
+
+        assertFalse("Service Destroy must unregister the battery receiver",
+                shadowApplication.getRegisteredReceivers().stream()
+                        .anyMatch(wrapper -> wrapper.getBroadcastReceiver()
+                                == field(service, "batteryMonitor")));
     }
 
 }
