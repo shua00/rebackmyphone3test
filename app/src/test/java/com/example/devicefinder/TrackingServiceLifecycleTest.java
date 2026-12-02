@@ -36,6 +36,29 @@ import static org.junit.Assert.assertTrue;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class TrackingServiceLifecycleTest {
+    public static class BlockingNetworkRegistrationService extends TrackingService {
+        static volatile CountDownLatch wifiRegistrationEntered;
+        static volatile CountDownLatch allowWifiRegistration;
+
+        @Override
+        void beforeWifiLanNetworkCallbackRegistration(
+                android.net.ConnectivityManager cm,
+                android.net.NetworkRequest request,
+                android.net.ConnectivityManager.NetworkCallback callback) {
+            CountDownLatch entered = wifiRegistrationEntered;
+            CountDownLatch release = allowWifiRegistration;
+            if (entered != null) entered.countDown();
+            try {
+                if (release != null && !release.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Wi-Fi registration barrier timed out");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+        }
+    }
+
     public static class BlockingSecondaryListenerService extends TrackingService {
         static volatile CountDownLatch packetEntered;
         static volatile CountDownLatch allowPacketProcessing;
@@ -1293,6 +1316,82 @@ public class TrackingServiceLifecycleTest {
                             .anyMatch(wrapper -> wrapper.getBroadcastReceiver() == receiver));
         } finally {
             controller.destroy();
+        }
+    }
+
+
+    @Test
+    public void serviceDestroyWaitsForInFlightPlatformRegistrationAndThenUnregistersBoth()
+            throws Exception {
+        BlockingNetworkRegistrationService.wifiRegistrationEntered = new CountDownLatch(1);
+        BlockingNetworkRegistrationService.allowWifiRegistration = new CountDownLatch(1);
+        ServiceController<BlockingNetworkRegistrationService> controller =
+                Robolectric.buildService(BlockingNetworkRegistrationService.class).create();
+        BlockingNetworkRegistrationService service = controller.get();
+        android.net.ConnectivityManager cm =
+                (android.net.ConnectivityManager) service.getSystemService(
+                        android.content.Context.CONNECTIVITY_SERVICE);
+        ShadowConnectivityManager shadow = Shadows.shadowOf(cm);
+        java.util.concurrent.atomic.AtomicReference<Throwable> registrationFailure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> destroyFailure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        CountDownLatch destroyReturned = new CountDownLatch(1);
+        try {
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            Thread registration = new Thread(() -> {
+                try {
+                    register.invoke(service);
+                } catch (Throwable failure) {
+                    registrationFailure.set(failure);
+                }
+            }, "test-network-registration");
+            registration.start();
+            assertTrue("registration must reach the second platform registration boundary",
+                    BlockingNetworkRegistrationService.wifiRegistrationEntered.await(
+                            2, TimeUnit.SECONDS));
+            assertEquals("first platform callback must already be registered", 1,
+                    shadow.getNetworkCallbacks().size());
+
+            Thread destroy = new Thread(() -> {
+                try {
+                    controller.destroy();
+                } catch (Throwable failure) {
+                    destroyFailure.set(failure);
+                } finally {
+                    destroyReturned.countDown();
+                }
+            }, "test-service-destroy");
+            destroy.start();
+            assertFalse("Service destroy must wait while registration owns the gate",
+                    destroyReturned.await(100, TimeUnit.MILLISECONDS));
+
+            BlockingNetworkRegistrationService.allowWifiRegistration.countDown();
+            registration.join(2000L);
+            destroy.join(3000L);
+            assertFalse("registration thread must finish", registration.isAlive());
+            assertFalse("destroy thread must finish", destroy.isAlive());
+            assertNull("registration must not throw", registrationFailure.get());
+            assertNull("destroy must not throw", destroyFailure.get());
+            assertTrue("destroy must complete after registration leaves the gate",
+                    destroyReturned.getCount() == 0L);
+            assertTrue("destroy must unregister both platform callbacks",
+                    shadow.getNetworkCallbacks().isEmpty());
+            assertTrue("registration gate must be closed",
+                    ((ServiceRegistrationGate) field(service, "registrationGate")).isClosed());
+        } finally {
+            BlockingNetworkRegistrationService.allowWifiRegistration.countDown();
+            if (destroyReturned.getCount() != 0L) {
+                controller.destroy();
+            }
+            BlockingNetworkRegistrationService.wifiRegistrationEntered = null;
+            BlockingNetworkRegistrationService.allowWifiRegistration = null;
         }
     }
 
