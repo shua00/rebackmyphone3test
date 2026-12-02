@@ -36,9 +36,9 @@
 | TS-DB-02 | Service 销毁与延迟任务重新入队/执行器关闭竞态 | 低（动态边界待验证） | E2：核对销毁顺序、Scheduler/执行器关闭、各类任务拒绝处理及 Fragment ACK 提交拒绝后的状态清理 | NO CONFIRMED DEFECT (static audit)；Handler postDelayed 检查与提交之间窗口待动态验证 | T1 |
 | TS-DB-03 | Store 引用发布/清空、旧新 Service helper 交叠及 Listener 退出边界 | 中（边界待验证） | E2：lanChatStore 为 volatile；LAN DB 执行器/Scheduler drain 后清空引用并 close；reportExecutor 无直接 Store 引用 | NO CONFIRMED DEFECT (static audit)；DB-LC-01 listener thread join 超时后是否仍处于同步 DB 操作待动态验证 | T1 |
 | TS-DB-04 | Outbox/ACK/Inbox/Fragment SQLite 事务原子性与崩溃恢复 | 中（故障注入未做） | E2：检查 enqueue/recipient snapshot、ACK、Inbox persist-before-ACK、fragment assemble/commit/ACK 事务及幂等路径 | NO CONFIRMED DEFECT (static audit)；断电、强杀进程、磁盘写失败未验证 | T1/T3 |
-| TS-DB-05 | Outbox 终态历史、Inbox 与 Peer 表长期增长 | 中 | E2：ChatActivity.managePendingOutboxMessages() 提供用户确认的手动清理，clearTerminalOutboxRecords() 仅删 delivered/expired 投递台账；无自动清理；Inbox/Peer 未见清理策略 | CONFIRMED (static audit)；手动清理已存在，长期自动保留策略仍待设计 | T3 |
+| TS-DB-05 | Android/Python Outbox、接收去重表与 Peer 历史长期增长 | 高 | E2：Android Outbox 有用户确认手动终态清理但无自动清理；Python Outbox 无 TTL/清理；Android Inbox 与 Python received_chat_messages 无清理；Peer 历史行参与收件人快照 | CONFIRMED (static audit)；跨端长期存储增长风险 | T3 |
 | TS-DB-06 | SQLite 长期运行/存储压力验证 | 中 | E3：隔离分支 Run 46833148923 completed/success，8/8 Jobs；Outbox 600、Inbox 800、Peer 300、Fragment 32 上限/TTL 测试通过 | VERIFIED (isolated automated CI)；生产同步、真机长期运行/性能验收未执行 | T3 |
-| TS-DB-07 | 历史保留、去重墓碑、Peer 身份/路由缓存及 SQLite 空间回收策略 | 中（设计进行中） | E2：已确认 Outbox 仅有显式手动清理；Inbox 主键承担去重、legacy ID 索引最多保留 500 个；Peer 行参与新消息收件人快照且无删除调用；未发现 VACUUM/checkpoint 清理代码 | IN_PROGRESS (read-only audit/design)；保留期限与最小清理方案待定 | T3 |
+| TS-DB-07 | Android/Python 多端历史保留、去重墓碑、Peer 身份/路由缓存及 SQLite 空间策略 | 中（设计进行中） | E2：已核对 Android 手动 Outbox 清理、Python Outbox 无 TTL、Android/Python 接收去重表无清理、Peer 历史快照与 30min 分片惰性清理边界 | IN_PROGRESS (read-only audit/design)；跨端保留期限与最小清理方案待定 | T3 |
 | TS-RES-01 | WifiLock 延迟释放任务可能释放后续任务持有的锁 | 中 | E1；需确认引用计数、获取/释放路径 | NEEDS_REVALIDATION | T1 |
 | TS-RES-02 | Listener 已运行分支可能形成周期性自触发/重试 | 中 | E1；需确认 Handler 取消、健康检查和触发源 | NEEDS_REVALIDATION | T1/T2 |
 | TS-NET-01 | 无可用 LAN 路径 sentinel 与 Lease 捕获/发布逻辑可能冲突 | 高 | E1；历史审计定位到 stale Lease 异常路径 | NEEDS_REVALIDATION | T2 |
