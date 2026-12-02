@@ -152,6 +152,23 @@ public class TrackingServiceLifecycleTest {
         return declaredField(target, name).getBoolean(target);
     }
 
+    private static void awaitLanChatStoreClosed(TrackingService service) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
+        while (System.nanoTime() < deadline) {
+            boolean detached = field(service, "lanChatStore") == null;
+            boolean closerAlive = false;
+            for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                if ("LanChat-Store-Close".equals(thread.getName()) && thread.isAlive()) {
+                    closerAlive = true;
+                    break;
+                }
+            }
+            if (detached && !closerAlive) return;
+            Thread.sleep(10L);
+        }
+        throw new AssertionError("LAN Store close worker did not finish after executor drain");
+    }
+
     @Test
     public void recoveredCompletePathPlanUpgradesLegacyPrimaryListenerOwnership() {
         LanChatListenerInstance legacy =
@@ -847,8 +864,18 @@ public class TrackingServiceLifecycleTest {
             }
             assertTrue("rejected continuation must release its active coalescing key", active.isEmpty());
             assertTrue("rejected continuation must clear its pending coalescing key", pending.isEmpty());
-            assertTrue("durable ACK bitmap remains available until Store drain completes",
-                    persistedBitmap.equals(store.loadTargetFragmentAckBitmap(messageId, senderId)));
+            // Service destruction closes the helper asynchronously after all accepted
+            // Store users drain. Reopen the same database only after that close completes;
+            // querying the old helper here races its close and can spuriously return null.
+            awaitLanChatStoreClosed(service);
+            LanChatStore reopenedStore = new LanChatStore(service);
+            try {
+                assertTrue("durable ACK bitmap must survive Service teardown and Store reopen",
+                        persistedBitmap.equals(
+                                reopenedStore.loadTargetFragmentAckBitmap(messageId, senderId)));
+            } finally {
+                reopenedStore.closeStore();
+            }
         } finally {
             allowContinuationExecute.countDown();
             if (sender != null) sender.close();
