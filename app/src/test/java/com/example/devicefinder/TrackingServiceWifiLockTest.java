@@ -14,6 +14,14 @@ import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -117,6 +125,226 @@ public class TrackingServiceWifiLockTest {
             worker.join(2000L);
             assertTrue("background worker thread should terminate", !worker.isAlive());
         }
+    }
+
+
+    /**
+     * A dependency-free loopback HTTP endpoint. It pauses after receiving request
+     * headers so tests can inspect the real report worker while its HTTP call is active.
+     */
+    private static final class LocalHttpEndpoint implements AutoCloseable {
+        final ServerSocket server;
+        final CountDownLatch requestReceived = new CountDownLatch(1);
+        final CountDownLatch allowResponse = new CountDownLatch(1);
+        final CountDownLatch responseFinished = new CountDownLatch(1);
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final int statusCode;
+        final String responseBody;
+        volatile Socket acceptedSocket;
+        final Thread thread;
+
+        LocalHttpEndpoint(int statusCode, String responseBody) throws Exception {
+            this.statusCode = statusCode;
+            this.responseBody = responseBody;
+            server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+            thread = new Thread(() -> {
+                try (Socket socket = server.accept()) {
+                    acceptedSocket = socket;
+                    socket.setSoTimeout(10000);
+                    InputStream input = socket.getInputStream();
+                    int a = -1, b = -1, c = -1, d;
+                    while ((d = input.read()) != -1) {
+                        if (a == '\\r' && b == '\\n' && c == '\\r' && d == '\\n') break;
+                        a = b;
+                        b = c;
+                        c = d;
+                    }
+                    if (d == -1) throw new IllegalStateException("HTTP request ended before headers completed");
+                    requestReceived.countDown();
+                    if (!allowResponse.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("test did not release the HTTP response");
+                    }
+                    byte[] body = responseBody.getBytes(StandardCharsets.UTF_8);
+                    String reason = statusCode == 200 ? "OK" : "Test Failure";
+                    String headers = "HTTP/1.1 " + statusCode + " " + reason + "\r\n"
+                            + "Content-Type: application/json; charset=utf-8\r\n"
+                            + "Content-Length: " + body.length + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                    OutputStream output = socket.getOutputStream();
+                    output.write(headers.getBytes(StandardCharsets.ISO_8859_1));
+                    output.write(body);
+                    output.flush();
+                } catch (Throwable t) {
+                    failure.set(t);
+                } finally {
+                    requestReceived.countDown();
+                    responseFinished.countDown();
+                }
+            }, "TrackingServiceWifiLockTest-http");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        String url() {
+            return "http://127.0.0.1:" + server.getLocalPort() + "/report";
+        }
+
+        void awaitRequest() throws Exception {
+            assertTrue("real report worker should reach the local HTTP endpoint",
+                    requestReceived.await(5, TimeUnit.SECONDS));
+            Throwable error = failure.get();
+            if (error != null) throw new AssertionError("local HTTP endpoint failed", error);
+        }
+
+        void sendResponse() throws Exception {
+            allowResponse.countDown();
+            assertTrue("local HTTP response should complete",
+                    responseFinished.await(5, TimeUnit.SECONDS));
+            Throwable error = failure.get();
+            if (error != null) throw new AssertionError("local HTTP endpoint failed", error);
+        }
+
+        @Override
+        public void close() throws Exception {
+            allowResponse.countDown();
+            try { server.close(); } catch (Exception ignored) {}
+            Socket socket = acceptedSocket;
+            if (socket != null) {
+                try { socket.close(); } catch (Exception ignored) {}
+            }
+            thread.join(2000L);
+        }
+    }
+
+    private static WifiManager.WifiLock installServiceWifiLock(TrackingService service)
+            throws Exception {
+        WifiManager manager =
+                (WifiManager) service.getSystemService(Context.WIFI_SERVICE);
+        WifiManager.WifiLock lock = manager.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TrackingServiceWifiLockIntegrationTest");
+        lock.setReferenceCounted(false);
+        field("wifiLock").set(service, lock);
+        field("enableWifiLock").setBoolean(service, true);
+        return lock;
+    }
+
+    private static void invokeReportWithUrl(TrackingService service, String url)
+            throws Exception {
+        field("lastReportTime").setLong(null, 0L);
+        Method sendReport = TrackingService.class.getDeclaredMethod(
+                "sendReport", boolean.class, boolean.class, String.class);
+        sendReport.setAccessible(true);
+        sendReport.invoke(service, false, true, url);
+    }
+
+    private static void awaitReportFinished(TrackingService service) throws Exception {
+        AtomicBoolean inFlight = (AtomicBoolean) field("reportInFlight").get(service);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (inFlight.get() && System.nanoTime() < deadline) {
+            Thread.sleep(10L);
+        }
+        assertFalse("real report worker should leave the in-flight state", inFlight.get());
+    }
+
+
+    @Test
+    public void realReportCompletionReleasesItsWifiLock() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try (LocalHttpEndpoint endpoint = new LocalHttpEndpoint(200, "{}")) {
+            stopStartupWorker(service);
+            WifiManager.WifiLock lock = installServiceWifiLock(service);
+            invokeReportWithUrl(service, endpoint.url());
+
+            endpoint.awaitRequest();
+            assertTrue("real report worker must hold WifiLock during its HTTP request",
+                    lock.isHeld());
+
+            endpoint.sendResponse();
+            awaitReportFinished(service);
+
+            Field successKeyField = TrackingService.class.getDeclaredField(
+                    "PREF_LAST_SUCCESS_REPORT_TIME");
+            successKeyField.setAccessible(true);
+            String successKey = (String) successKeyField.get(null);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            long successTime = 0L;
+            while (successTime == 0L && System.nanoTime() < deadline) {
+                successTime = service.getSharedPreferences(
+                        "device_finder_prefs", Context.MODE_PRIVATE).getLong(successKey, 0L);
+                if (successTime == 0L) Thread.sleep(10L);
+            }
+
+            assertTrue("HTTP 200 should complete the real report success path", successTime > 0L);
+            assertFalse("completed report must release the WifiLock it acquired", lock.isHeld());
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test
+    public void remoteWifiLockDisableDuringReportStillReleasesHeldLock() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try (LocalHttpEndpoint endpoint = new LocalHttpEndpoint(
+                200, "{\\"config\\":{\\"enable_wifi_lock\\":false}}")) {
+            stopStartupWorker(service);
+            WifiManager.WifiLock lock = installServiceWifiLock(service);
+            invokeReportWithUrl(service, endpoint.url());
+
+            endpoint.awaitRequest();
+            assertTrue("report must hold WifiLock before receiving remote configuration",
+                    lock.isHeld());
+            assertTrue("WifiLock configuration should initially be enabled",
+                    field("enableWifiLock").getBoolean(service));
+
+            endpoint.sendResponse();
+            awaitReportFinished(service);
+
+            assertFalse("real report response should apply remote WifiLock disable",
+                    field("enableWifiLock").getBoolean(service));
+            assertFalse("disabling WifiLock remotely during a report must not leak its held lock",
+                    lock.isHeld());
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test
+    public void destroyingServiceDuringRealReportKeepsLockUntilWorkerFinishes()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        LocalHttpEndpoint endpoint = new LocalHttpEndpoint(500, "");
+        WifiManager.WifiLock lock = null;
+        boolean lockRetainedAtDestroy = false;
+        try {
+            stopStartupWorker(service);
+            lock = installServiceWifiLock(service);
+            invokeReportWithUrl(service, endpoint.url());
+
+            endpoint.awaitRequest();
+            assertTrue("real report worker must hold WifiLock before service destruction",
+                    lock.isHeld());
+
+            controller.destroy();
+            assertTrue("service should enter destroyed state", field("serviceDestroyed").getBoolean(service));
+            lockRetainedAtDestroy = lock.isHeld();
+
+            endpoint.sendResponse();
+            awaitReportFinished(service);
+            assertFalse("real report worker should release its lock after its HTTP request finishes",
+                    lock.isHeld());
+        } finally {
+            try { endpoint.close(); } finally {
+                if (!field("serviceDestroyed").getBoolean(service)) controller.destroy();
+            }
+        }
+        assertTrue("destroying the service must not release WifiLock while its real report worker is active",
+                lockRetainedAtDestroy);
     }
 
     @Test
