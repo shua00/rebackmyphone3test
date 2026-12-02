@@ -159,3 +159,36 @@
 - TS-DB-05 是长期增长风险确认，不代表已经发生用户数据丢失。
 - TS-DB-07 的 Python Outbox 容量/TTL 候选仅在测试仓库隔离分支通过自动化 CI，独立审查待完成；生产代码未修改。Inbox 去重、Peer 身份、终态历史和 SQLite 空间策略只登记风险，不属于 DB-07。
 - 详细审计与候选策略：[TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。已纠正 Outbox 清理调用链：ChatActivity 存在用户确认的手动终态清理，不存在自动清理。
+
+
+---
+
+## TS-LC-01/02：注册销毁竞态与单次定位资源所有权（2026-12-03）
+
+- **范围**：仅测试仓库隔离分支；生产仓库、生产分支及生产代码均未修改。
+- **测试仓库**：`shua00/rebackmyphone3test`
+- **隔离分支**：`test/ts-lc-01-02-registration-race`
+- **基线**：分支创建基线 `85b9472b8f121d8dd5d18b2df485c1998cf35add`；TrackingService 初始 Blob `8be30a62c67033284ff141fd04ce508866f11101`。
+- **候选实现**：
+  - `ServiceRegistrationGate` 以同步门闩串行化 NetworkCallback、电池 Receiver、持续定位和单次定位注册与 Service teardown；不创建线程、定时器或轮询。
+  - NetworkCallback 双回调注册仍保留成对失败回滚。
+  - 单次定位 Listener、timeout Handler、timeout Runnable 由 Service 持有；成功、超时和销毁路径清理。
+  - 发现手动、UDP、HTTP 多入口可能在同一请求未结束时重复触发单次定位，覆盖唯一资源引用。新增在途请求合并保护，避免旧 Listener/Handler 脱离 Service 清理。
+- **代码提交**：
+  - `d387fec45f9f544e74fc93ac210d62293e1c3c64`：单次定位重复触发保护。
+  - `d1ea3d567665caa31e5565aeb5f02afa57634f67`：TrackingService Lifecycle Robolectric 回归测试。
+- **CI**：
+  - Run `46976862938`（#55）：8/8 Jobs 成功，首次候选 Android build 成功。
+  - Run `46978758573`（#56）：8/8 Jobs 成功，源代码候选构建成功；该 Run 不包含后续新增的 Lifecycle 测试。
+  - Run `46978812786`（#57）：8/8 Jobs 成功；`:app:testDebugUnitTest`、Debug APK、`includeDiagnostics=false` Slim Release APK 和 Artifact 上传均成功。
+  - Artifact：`app-diagnostic-and-slim-apks`，820,041 bytes，ID `15658735762`。
+- **测试覆盖**：
+  - `ServiceRegistrationGateTest` 验证注册先行时 close 等待、close 后拒绝注册、close 幂等。
+  - `TrackingServiceLifecycleTest.repeatedLocateOnceTriggersKeepOneServiceOwnedRequestAndDestroyClearsIt` 通过真实 Service 方法入口验证重复触发不覆盖 Listener/Handler/Runnable，销毁后资源字段清空。
+- **未覆盖边界**：
+  - 尚未对 Android ConnectivityManager 两类 NetworkCallback 的真实注册/部分失败进行平台级故障注入。
+  - 尚未对电池 Receiver 注册失败、定位成功回调与 60 秒超时竞争分别做独立故障注入。
+  - Robolectric/CI 不等于真机、OEM ROM、后台限制或真实网络验收。
+  - 当前测试证明单次定位在途资源的合并与销毁字段清理，不证明所有平台回调时序。
+- **状态**：隔离候选代码与现有自动化 CI 通过；生命周期专题仍需补齐 NetworkCallback/Receiver 的入口级测试和独立审查。不得标记为生产已修复。
+- **下一步**：评估最小的 NetworkCallback/Receiver Robolectric 测试 seam；完成专项回归后统一更新风险台账。生产同步必须另行取得明确授权。
