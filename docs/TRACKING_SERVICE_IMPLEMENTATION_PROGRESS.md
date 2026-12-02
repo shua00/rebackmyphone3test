@@ -140,15 +140,15 @@
 | TS-DB-02 销毁与延迟任务入队 | 已核对 onDestroy 顺序、Scheduler/执行器关闭、Discovery/Outbox/Fragment 等任务的拒绝处理；未确认延迟任务在销毁后重新入队的缺陷 | NO CONFIRMED DEFECT (static audit) | 对 Handler postDelayed 检查与提交之间窗口做故障注入 |
 | TS-DB-03 Store 引用与关闭 | volatile 引用、执行器 drain、关闭线程清空引用后 close 的顺序已核对；新旧 Service helper 交叠仍需动态验证 | NO CONFIRMED DEFECT (static audit) | 验证 DB-LC-01：Listener join 超时后是否仍可能进行同步 DB 操作 |
 | TS-DB-04 SQLite 事务原子性 | Outbox+recipient snapshot、ACK、Inbox persist-before-ACK、Fragment assemble/commit/ACK 的事务和幂等路径已静态核对 | NO CONFIRMED DEFECT (static audit) | 断电/强杀进程/磁盘写失败故障注入尚未执行 |
-| TS-DB-05 长期存储增长 | Outbox 终态清理 API 存在但未发现生产调用；Inbox/Peer 未见容量上限或持久化清理策略 | CONFIRMED (static audit) | 由 TS-DB-07 完成调用链、产品历史与保留期限设计 |
+| TS-DB-05 长期存储增长 | ChatActivity 提供用户确认的 Outbox 终态手动清理（仅 delivered/expired 台账，不删聊天历史）；没有自动清理；Inbox/Peer 未见容量上限或持久化清理策略 | CONFIRMED (static audit) | 由 TS-DB-07 完成 Inbox 去重保留、Peer 身份与自动保留策略设计 |
 | TS-DB-06 存储压力验证 | 测试仓库隔离分支 test/ts-db-06-storage-pressure；Run 46833148923，8/8 Jobs 成功；规模覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 会话上限/TTL | VERIFIED (isolated automated CI) | 生产/真机长期运行与设备性能未验收；Robolectric 数字不可当作手机性能结论 |
 | TS-DB-07 清理策略设计 | 正在只读核对终态 Outbox 清理调用方、UI/history 依赖、Inbox 去重/legacy ID、Peer 身份与 route lease、SQLite WAL/freelist/VACUUM 收益 | IN_PROGRESS (read-only audit/design) | 完成调用链矩阵与保留策略比较后，先在测试仓库隔离分支验证；不直接修改生产 |
 
 ### TS-DB-07 当前设计红线
 
-1. 不清理 Pending Outbox；终态清理必须先确认消息历史、统计和 UI 可见性。
-2. Inbox 不得仅按 received_at_ms 删除，否则迟到重复消息可能失去 message_id 去重依据；先明确最大重试/迟到重放期限，并评估正文历史与去重墓碑分离。
-3. 不按 route lease 过期直接删除 Peer；先区分稳定 Peer 身份与临时路由缓存，并检查所有消费方。
+1. 不清理 Pending Outbox；现有 ChatActivity 手动清理仅删除 delivered/expired 投递台账，不删除 chat_history。自动终态保留期限仍未确定。
+2. Inbox 不得仅按 received_at_ms 删除，否则迟到重复消息可能失去 message_id 去重依据；Inbox 复合主键是持久去重事实，SharedPreferences stable-ID 列表最多 500 个且 chat_history 最多 100 行，不能替代长期去重墓碑。
+3. 不按 route lease 过期直接删除 Peer；loadKnownPeers() 将所有 Peer（含离线）作为新消息收件人快照候选，删除行会改变消息收件人语义。
 4. SQLite freelist/page_count 下降不等于 DB 文件立即缩小；不得未经测量就增加 VACUUM、checkpoint 或后台清理任务。
 5. 任何清理均须低优先级、分批、可中断，不阻塞 LAN 快速路径，不增加常驻线程/高频扫描/网络流量。
 6. 现有 Outbox 7 天 TTL 只适用于当前 Outbox 未完成消息策略，不得直接套用到 Inbox 或 Peer。
