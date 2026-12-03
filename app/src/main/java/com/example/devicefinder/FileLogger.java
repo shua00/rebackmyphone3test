@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.io.IOException;
 
 public class FileLogger {
@@ -45,6 +46,7 @@ public class FileLogger {
 
     // 单线程写文件，避免每次 new Thread（原实现线程爆炸）
     private static final ExecutorService fileExecutor = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean uploadSnapshotActive = new AtomicBoolean(false);
 
     // 记录当前文件日期，跨天时轮转
     private static String currentFileDate = null;
@@ -154,6 +156,7 @@ public class FileLogger {
     /** Immutable file set sealed on the same executor that owns all log writes. */
     static final class UploadSnapshot {
         private final List<File> files;
+        private final AtomicBoolean released = new AtomicBoolean(false);
 
         private UploadSnapshot(List<File> files) {
             this.files = Collections.unmodifiableList(new ArrayList<>(files));
@@ -161,6 +164,17 @@ public class FileLogger {
 
         List<File> getFiles() {
             return files;
+        }
+
+        String getDisplayName(File snapshotFile) {
+            String name = snapshotFile.getName();
+            String prefix = "device_log_upload_";
+            while (name.startsWith(prefix)) {
+                int separator = name.indexOf('_', prefix.length());
+                if (separator < 0) break;
+                name = name.substring(separator + 1);
+            }
+            return name;
         }
     }
 
@@ -170,39 +184,54 @@ public class FileLogger {
      * these immutable files. Failed uploads leave the sealed files discoverable for retry.
      */
     static UploadSnapshot createUploadSnapshot(Context context) throws Exception {
-        Future<UploadSnapshot> future = fileExecutor.submit(() -> {
-            File dir = context.getExternalFilesDir(null);
-            if (dir == null) throw new IOException("external files directory unavailable");
-            File[] candidates = dir.listFiles((d, name) ->
-                    name.equals(LOG_FILE_NAME) || (name.startsWith(LOG_FILE_PREFIX) && name.endsWith(".txt")));
-            if (candidates == null || candidates.length == 0) {
-                return new UploadSnapshot(Collections.emptyList());
-            }
-            Arrays.sort(candidates, (left, right) -> {
-                if (left.getName().equals(LOG_FILE_NAME)) return 1;
-                if (right.getName().equals(LOG_FILE_NAME)) return -1;
-                return left.getName().compareTo(right.getName());
-            });
-
-            String snapshotId = UUID.randomUUID().toString().replace("-", "");
-            List<File> sealed = new ArrayList<>();
-            List<File> originals = new ArrayList<>();
-            for (File source : candidates) {
-                if (!source.isFile() || source.length() == 0) continue;
-                File target = new File(dir, "device_log_upload_" + snapshotId + "_" + source.getName());
-                if (target.exists() || !source.renameTo(target)) {
-                    // Roll back this sealing attempt while still on the serialized file executor.
-                    for (int i = sealed.size() - 1; i >= 0; i--) {
-                        sealed.get(i).renameTo(originals.get(i));
-                    }
-                    throw new IOException("unable to seal log file: " + source.getName());
+        if (!uploadSnapshotActive.compareAndSet(false, true)) {
+            throw new IOException("another log upload snapshot is already active");
+        }
+        try {
+            Future<UploadSnapshot> future = fileExecutor.submit(() -> {
+                File dir = context.getExternalFilesDir(null);
+                if (dir == null) throw new IOException("external files directory unavailable");
+                File[] candidates = dir.listFiles((d, name) ->
+                        name.equals(LOG_FILE_NAME) || (name.startsWith(LOG_FILE_PREFIX) && name.endsWith(".txt")));
+                if (candidates == null || candidates.length == 0) {
+                    return new UploadSnapshot(Collections.emptyList());
                 }
-                originals.add(source);
-                sealed.add(target);
-            }
-            return new UploadSnapshot(sealed);
-        });
-        return await(future);
+                Arrays.sort(candidates, (left, right) -> {
+                    if (left.getName().equals(LOG_FILE_NAME)) return 1;
+                    if (right.getName().equals(LOG_FILE_NAME)) return -1;
+                    return left.getName().compareTo(right.getName());
+                });
+
+                String snapshotId = UUID.randomUUID().toString().replace("-", "");
+                List<File> sealed = new ArrayList<>();
+                List<File> originals = new ArrayList<>();
+                for (File source : candidates) {
+                    if (!source.isFile() || source.length() == 0) continue;
+                    File target = new File(dir, "device_log_upload_" + snapshotId + "_" + source.getName());
+                    if (target.exists() || !source.renameTo(target)) {
+                        // Roll back this sealing attempt while still on the serialized file executor.
+                        for (int i = sealed.size() - 1; i >= 0; i--) {
+                            sealed.get(i).renameTo(originals.get(i));
+                        }
+                        throw new IOException("unable to seal log file: " + source.getName());
+                    }
+                    originals.add(source);
+                    sealed.add(target);
+                }
+                return new UploadSnapshot(sealed);
+            });
+            return await(future);
+        } catch (Exception e) {
+            uploadSnapshotActive.set(false);
+            throw e;
+        }
+    }
+
+    /** Releases the single in-flight upload lease without deleting retained log snapshots. */
+    static void releaseUploadSnapshot(UploadSnapshot snapshot) {
+        if (snapshot != null && snapshot.released.compareAndSet(false, true)) {
+            uploadSnapshotActive.set(false);
+        }
     }
 
     /**
