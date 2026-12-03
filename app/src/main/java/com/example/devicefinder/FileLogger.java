@@ -146,6 +146,11 @@ public class FileLogger {
             File[] files = dir.listFiles((d, name) -> name.startsWith(LOG_FILE_PREFIX) && name.endsWith(".txt"));
             if (files == null) return;
             for (File f : files) {
+                // A live upload owns its sealed snapshot until the network attempt exits.
+                // Do not let ordinary log-write retention cleanup delete files being read.
+                if (uploadSnapshotActive.get() && f.getName().startsWith("device_log_upload_")) {
+                    continue;
+                }
                 if (now - f.lastModified() > maxAge) f.delete();
             }
         } catch (Exception ignored) {
