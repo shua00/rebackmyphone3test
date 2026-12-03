@@ -6356,24 +6356,12 @@ public class TrackingService extends Service implements LocationListener {
     private void uploadLog(final String tempUrl, final boolean clearAfter) {
         new Thread(() -> {
             try {
-                java.io.File dir = getExternalFilesDir(null);
-                if (dir == null) {
-                    FileLogger.log(this, "UPLOAD_LOG", "❌ getExternalFilesDir 为 null");
-                    return;
-                }
-
-                java.io.File[] logFiles = dir.listFiles((d, name) ->
-                        name.equals("device_log.txt") || (name.startsWith("device_log_") && name.endsWith(".txt")));
-                if (logFiles == null || logFiles.length == 0) {
+                FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(this);
+                java.util.List<java.io.File> logFiles = snapshot.getFiles();
+                if (logFiles.isEmpty()) {
                     FileLogger.log(this, "UPLOAD_LOG", "⚠️ 没有找到任何日志文件");
                     return;
                 }
-                java.util.Arrays.sort(logFiles, (f1, f2) -> {
-                    String n1 = f1.getName(); String n2 = f2.getName();
-                    if (n1.equals("device_log.txt")) return 1;
-                    if (n2.equals("device_log.txt")) return -1;
-                    return n1.compareTo(n2);
-                });
 
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 GZIPOutputStream gzos = new GZIPOutputStream(baos);
@@ -6410,7 +6398,7 @@ public class TrackingService extends Service implements LocationListener {
                         + "token=" + java.net.URLEncoder.encode(AUTH_TOKEN, "UTF-8")
                         + "&device_id=" + java.net.URLEncoder.encode(deviceId, "UTF-8");
 
-                FileLogger.log(this, "UPLOAD_LOG", "📤 开始上传 " + logFiles.length + " 个日志文件: "
+                FileLogger.log(this, "UPLOAD_LOG", "📤 开始上传 " + logFiles.size() + " 个日志文件: "
                         + (totalOriginalSize / 1024) + "KB → 压缩后 " + (gzipData.length / 1024) + "KB → " + uploadUrl);
 
                 URL url = new URL(fullUrl);
@@ -6439,9 +6427,8 @@ public class TrackingService extends Service implements LocationListener {
                     br.close();
                     FileLogger.log(this, "UPLOAD_LOG", "✅ 上传成功 (耗时 " + cost + "ms): " + sb.toString());
                     if (clearAfter) {
-                        int deleted = 0;
-                        for (java.io.File file : logFiles) if (file.delete()) deleted++;
-                        FileLogger.log(this, "UPLOAD_LOG", "🧹 本地日志已清空 (" + deleted + "/" + logFiles.length + ")");
+                        int deleted = FileLogger.finishUploadSnapshot(snapshot, true);
+                        FileLogger.log(this, "UPLOAD_LOG", "🧹 本次已上传日志快照已清理 (" + deleted + "/" + logFiles.size() + ")");
                     }
                 } else {
                     FileLogger.log(this, "UPLOAD_LOG", "⚠️ 上传失败: HTTP " + code + " (耗时 " + cost + "ms)");
