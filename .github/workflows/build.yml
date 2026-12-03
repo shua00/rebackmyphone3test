@@ -19,6 +19,7 @@ on:
       - "test/trackingservice-ts-test-01"
       - "test/ts-db-06-storage-pressure"
       - "test/ts-db-07-python-outbox-bounds"
+      - "test/ts-data-02-log-upload-snapshot"
     paths:
       # Android source and build inputs
       - "app/**"
