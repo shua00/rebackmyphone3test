@@ -3,7 +3,7 @@
 > 建立日期：2026-12-01  
 > 本文件是 TrackingService 专题的唯一进度接续入口。每批结束、CI 结果变化、审计基线变化或准备中断前更新。  
 > 文档语言：中文；类名、方法名、协议字段、分支名、SHA、CI Run 保留原样。  
-> 当前阶段：TS-DATA-02 日志上传快照隔离候选已完成，隔离 CI 通过；独立审查/设备验证待完成  
+> 当前阶段：TS-DATA-02 隔离候选已完成 B级多视角反向审查并修复重试文件名增长问题；最新隔离 CI 通过；A级独立审查与设备验证仍待完成  
 > 当前代码修改授权：TS-DATA-02 已获测试仓库隔离分支实现/回归授权；生产仓库代码未获同步授权。TS-DB-07 仍仅为隔离候选，Draft PR #2 等待独立审查。
 
 ---
@@ -169,8 +169,11 @@
 - 测试仓库：`shua00/rebackmyphone3test`
 - 隔离分支：`test/ts-data-02-log-upload-snapshot`
 - 隔离基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`
-- 最终代码验证提交：`5bbb78ece24cad2773574be0612df6e6a10891cc`
-- 第二轮真实 HTTP 集成故障注入提交：`ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`；Run `47026439909`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
+- 最终代码验证提交：`90c3714c58f8cd325f49e7ea41f9218282e48378`
+- 第二轮本地 HTTP 集成故障注入提交：`ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`；Run `47026439909`，8/8 Jobs 成功。
+- B级反向审查发现连续失败重试会不断嵌套快照 UUID 前缀，可能导致文件名超长、后续重命名失败；已修复为重试时复用已封存快照，只对本次新日志文件执行重命名。
+- 新增连续 8 次失败重试文件名稳定性测试；修正提交 `90c3714c58f8cd325f49e7ea41f9218282e48378`；最终 Run `47040001292`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，821,010 bytes，ID `15686748374`。
 - Artifact：`app-diagnostic-and-slim-apks`，820,698 bytes，ID `15681527345`。
 - 二次审查还发现上传连接仅在正常响应路径显式 disconnect；已将 `HttpURLConnection` 生命周期收敛到 `finally`，异常路径也统一断开连接并释放上传租约；最终 Run `47026439909` 已通过。
 - 新增 `TrackingServiceUploadLogHttpTest`：本地可控 HTTP 服务端直连实际 `uploadLog()` 线程，覆盖 HTTP 200 成功清理、HTTP 503 失败保留；服务端延迟响应期间追加活动日志并触发超过 7 天快照的保留清理，验证上传快照不会提前消失、新活动日志不会被误删。
@@ -181,4 +184,5 @@
 - 变更文件：FileLogger.java、TrackingService.java、FileLoggerUploadSnapshotTest.java、隔离分支 build.yml；本专题报告见 [TS-DATA-02 隔离验证记录](TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md)。
 - 生产仓库代码、生产测试和生产 workflow 均未修改；未同步、未合并。测试仓库 main workflow 也未修改，因为隔离分支已触发并完成完整 CI。
 - 证据边界：当前为 E3 隔离自动化证据，不等于真实 Android 文件系统、真实 HTTP 故障注入或 OEM 行为验证。
-- 下一步：保持候选隔离，完成独立审查；必要时在隔离分支修正并重跑完整 CI。生产同步必须另行申请授权。
+- 审查：B级多视角反向审查已完成，发现的重试文件名增长问题已修复并通过最终CI；未再确认其他静态代码阻塞项。B级不等于A级独立审查。
+- 下一步：保持候选隔离、不合并、不生产同步；补充Android真机/OEM文件系统、真实网络断连/远端中断和长时间日志增长验证。由于本专题涉及日志数据保留/删除，高风险变更不能仅凭B级自动放行；生产同步仍需A级审查或用户明确例外决策，并另行授权。
