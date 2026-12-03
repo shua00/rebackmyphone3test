@@ -271,3 +271,14 @@
 - 当前只确认测试断言失败；尚未确认是 Robolectric ServiceController 的线程调用约束、测试屏障接线问题还是候选生命周期实现问题。不得将该失败简单归类为测试假阳性，也不得据此直接修改生产候选逻辑。
 - 下一步先检查 destroy 线程捕获的异常和 Robolectric 生命周期调用约束，必要时将平台生命周期销毁调度到主线程，同时保留注册线程并发阻塞；之后重跑 Android 单测和完整 CI。
 - 本次并发集成测试尚未通过，因此 TS-LC-01 的真实 Service 注册-destroy 并发覆盖仍未关闭。生产仓库代码未修改。
+
+
+### TS-LC 注册-destroy 并发集成回归通过（2026-12-03）
+
+- 前一版测试把 `ServiceController.destroy()` 放在后台线程调用；该调用方式不符合本轮 Robolectric 生命周期测试的线程约束，且旧断言在检查销毁线程异常之前就先判断等待结果，诊断信息不足。
+- 测试调整：注册仍在独立线程中执行，并在第二个 NetworkCallback 平台注册前由测试钩子阻塞；Robolectric 测试线程本身调用 `controller.destroy()`；独立释放线程延迟约150ms放行注册。测试测量 destroy 调用耗时，验证其等待注册门闩释放后才完成，并断言两个平台 Callback 均已注销。
+- 调整提交：`7d8b510c579d9e07ef627ca74c0619e922eef764`。
+- CI Run `47008816846`（#74）：8/8 Jobs 全部成功。Python、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Windows Socket Binding、Android `:app:testDebugUnitTest`、Debug APK、Slim Release APK（`includeDiagnostics=false`）均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,289 bytes，ID `15672973545`。
+- 本次E3证据证明：在Robolectric中，实际TrackingService注册入口持有门闩并阻塞期间，Service销毁调用等待门闩释放；注册完成后销毁注销两项NetworkCallback。它不等于Android真机系统服务阻塞、OEM调度或热点/网络环境验证。
+- 当前状态：TS-LC-01/02隔离候选自动化CI通过；注册-destroy确定性并发回归已通过。独立审查、真机/OEM和现场网络验证仍未完成。生产仓库代码未修改，未获得生产同步授权。
