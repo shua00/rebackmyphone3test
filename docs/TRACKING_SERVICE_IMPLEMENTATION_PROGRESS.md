@@ -3,8 +3,8 @@
 > 建立日期：2026-12-01  
 > 本文件是 TrackingService 专题的唯一进度接续入口。每批结束、CI 结果变化、审计基线变化或准备中断前更新。  
 > 文档语言：中文；类名、方法名、协议字段、分支名、SHA、CI Run 保留原样。  
-> 当前阶段：TS-DB-07 已收敛为 Python Outbox 容量/TTL 候选；隔离 CI 通过，Draft PR #2 等待独立审查  
-> 当前代码修改授权：TS-DB-07 仅授权测试仓库隔离分支验证 Python Outbox 200 条/8 MiB/7 天 TTL 候选；生产仓库代码、Inbox/Peer 清理、自动终态清理与 SQLite 维护均未获实现授权。
+> 当前阶段：TS-DATA-02 日志上传快照隔离候选已完成，隔离 CI 通过；独立审查/设备验证待完成  
+> 当前代码修改授权：TS-DATA-02 已获测试仓库隔离分支实现/回归授权；生产仓库代码未获同步授权。TS-DB-07 仍仅为隔离候选，Draft PR #2 等待独立审查。
 
 ---
 
@@ -159,3 +159,23 @@
 - TS-DB-05 是长期增长风险确认，不代表已经发生用户数据丢失。
 - TS-DB-07 的 Python Outbox 容量/TTL 候选仅在测试仓库隔离分支通过自动化 CI，独立审查待完成；生产代码未修改。Inbox 去重、Peer 身份、终态历史和 SQLite 空间策略只登记风险，不属于 DB-07。
 - 详细审计与候选策略：[TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。已纠正 Outbox 清理调用链：ChatActivity 存在用户确认的手动终态清理，不存在自动清理。
+
+
+---
+
+## TS-DATA-02：日志上传快照与并发清理隔离验证（2026-12-03）
+
+- 状态：隔离候选已实现；最新完整 CI 通过；独立审查/真机验证待完成。
+- 测试仓库：`shua00/rebackmyphone3test`
+- 隔离分支：`test/ts-data-02-log-upload-snapshot`
+- 隔离基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`
+- 最终代码验证提交：`5bbb78ece24cad2773574be0612df6e6a10891cc`
+- CI Run：`47021532733`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,553 bytes，ID `15680670168`。
+- 候选方案：FileLogger 单线程封存日志集合；上传线程读取不可变快照；成功且 clearAfter=true 只删除本次快照；失败/不清理保留快照；AtomicBoolean 上传租约拒绝重叠上传；活动上传期间普通 7 天清理跳过快照。
+- 新增 Robolectric 测试四项：成功清理与新活动日志隔离、clearAfter=false 保留、上传租约互斥/释放后重试、活动上传期间过期快照不被保留清理删除。
+- 关键二次审查发现：仅封存文件仍不足以防止 cleanOldLogs() 在上传期间删除旧快照；已补充租约期保护和回归测试。
+- 变更文件：FileLogger.java、TrackingService.java、FileLoggerUploadSnapshotTest.java、隔离分支 build.yml；本专题报告见 [TS-DATA-02 隔离验证记录](TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md)。
+- 生产仓库代码、生产测试和生产 workflow 均未修改；未同步、未合并。测试仓库 main workflow 也未修改，因为隔离分支已触发并完成完整 CI。
+- 证据边界：当前为 E3 隔离自动化证据，不等于真实 Android 文件系统、真实 HTTP 故障注入或 OEM 行为验证。
+- 下一步：保持候选隔离，完成独立审查；必要时在隔离分支修正并重跑完整 CI。生产同步必须另行申请授权。
