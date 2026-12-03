@@ -1686,7 +1686,7 @@ public class TrackingService extends Service implements LocationListener {
                 String msgUrl = buildApiUrl(getCurrentServerUrl(), "message");
                 if (msgUrl == null) { Log.e("TrackingService", "syncMessageToServer: server_url 非法，跳过"); return; }
                 URL url = new URL(msgUrl);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setRequestProperty("Content-Type", "application/json");
                 conn.setConnectTimeout(5000);
@@ -6356,6 +6356,7 @@ public class TrackingService extends Service implements LocationListener {
     private void uploadLog(final String tempUrl, final boolean clearAfter) {
         new Thread(() -> {
             FileLogger.UploadSnapshot snapshot = null;
+            HttpURLConnection conn = null;
             try {
                 snapshot = FileLogger.createUploadSnapshot(this);
                 java.util.List<java.io.File> logFiles = snapshot.getFiles();
@@ -6434,10 +6435,12 @@ public class TrackingService extends Service implements LocationListener {
                 } else {
                     FileLogger.log(this, "UPLOAD_LOG", "⚠️ 上传失败: HTTP " + code + " (耗时 " + cost + "ms)");
                 }
-                conn.disconnect();
             } catch (Exception e) {
                 FileLogger.log(this, "UPLOAD_LOG", "❌ 上传异常: " + e.getMessage());
             } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
                 FileLogger.releaseUploadSnapshot(snapshot);
             }
         }).start();
