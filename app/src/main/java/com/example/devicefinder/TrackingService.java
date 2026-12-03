@@ -6355,8 +6355,9 @@ public class TrackingService extends Service implements LocationListener {
 
     private void uploadLog(final String tempUrl, final boolean clearAfter) {
         new Thread(() -> {
+            FileLogger.UploadSnapshot snapshot = null;
             try {
-                FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(this);
+                snapshot = FileLogger.createUploadSnapshot(this);
                 java.util.List<java.io.File> logFiles = snapshot.getFiles();
                 if (logFiles.isEmpty()) {
                     FileLogger.log(this, "UPLOAD_LOG", "⚠️ 没有找到任何日志文件");
@@ -6369,7 +6370,7 @@ public class TrackingService extends Service implements LocationListener {
                 for (java.io.File file : logFiles) {
                     if (file.length() == 0) continue;
                     totalOriginalSize += file.length();
-                    String header = "\n\n========== File: " + file.getName() + " ==========\n";
+                    String header = "\n\n========== File: " + snapshot.getDisplayName(file) + " ==========\n";
                     gzos.write(header.getBytes("UTF-8"));
                     FileInputStream in = null;
                     try {
@@ -6436,6 +6437,8 @@ public class TrackingService extends Service implements LocationListener {
                 conn.disconnect();
             } catch (Exception e) {
                 FileLogger.log(this, "UPLOAD_LOG", "❌ 上传异常: " + e.getMessage());
+            } finally {
+                FileLogger.releaseUploadSnapshot(snapshot);
             }
         }).start();
     }
