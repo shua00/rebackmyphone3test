@@ -209,18 +209,26 @@ public class FileLogger {
 
                 String snapshotId = UUID.randomUUID().toString().replace("-", "");
                 List<File> sealed = new ArrayList<>();
+                List<File> newlySealed = new ArrayList<>();
                 List<File> originals = new ArrayList<>();
                 for (File source : candidates) {
                     if (!source.isFile() || source.length() == 0) continue;
+                    // A snapshot left by a failed prior upload is already immutable.
+                    // Reuse it as-is instead of nesting another UUID prefix on every retry.
+                    if (source.getName().startsWith("device_log_upload_")) {
+                        sealed.add(source);
+                        continue;
+                    }
                     File target = new File(dir, "device_log_upload_" + snapshotId + "_" + source.getName());
                     if (target.exists() || !source.renameTo(target)) {
-                        // Roll back this sealing attempt while still on the serialized file executor.
-                        for (int i = sealed.size() - 1; i >= 0; i--) {
-                            sealed.get(i).renameTo(originals.get(i));
+                        // Roll back only files renamed by this attempt; prior snapshots remain untouched.
+                        for (int i = newlySealed.size() - 1; i >= 0; i--) {
+                            newlySealed.get(i).renameTo(originals.get(i));
                         }
                         throw new IOException("unable to seal log file: " + source.getName());
                     }
                     originals.add(source);
+                    newlySealed.add(target);
                     sealed.add(target);
                 }
                 return new UploadSnapshot(sealed);

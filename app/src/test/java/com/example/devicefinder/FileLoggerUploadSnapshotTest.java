@@ -139,6 +139,36 @@ public class FileLoggerUploadSnapshotTest {
         }
     }
 
+    @Test
+    public void repeatedFailedUploadRetriesDoNotGrowSnapshotFileName() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File dir = context.getExternalFilesDir(null);
+        assertTrue(dir != null);
+        clearTestLogs(dir);
+        File active = new File(dir, "device_log.txt");
+        write(active, "retain this log across repeated failures\n");
+
+        FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(context);
+        try {
+            assertEquals(1, snapshot.getFiles().size());
+            File retained = snapshot.getFiles().get(0);
+            String stableName = retained.getName();
+            String stableDisplayName = snapshot.getDisplayName(retained);
+
+            // Simulate repeated failed attempts: release without deleting, then retry.
+            for (int attempt = 0; attempt < 8; attempt++) {
+                FileLogger.releaseUploadSnapshot(snapshot);
+                snapshot = FileLogger.createUploadSnapshot(context);
+                assertEquals(1, snapshot.getFiles().size());
+                retained = snapshot.getFiles().get(0);
+                assertEquals("retry must reuse the already sealed file", stableName, retained.getName());
+                assertEquals("retry must preserve the original display name", stableDisplayName, snapshot.getDisplayName(retained));
+                assertTrue("retained log must remain available after each retry", retained.isFile());
+            }
+        } finally {
+            FileLogger.releaseUploadSnapshot(snapshot);
+        }
+    }
     private static void clearTestLogs(File dir) {
         File[] files = dir.listFiles((d, name) ->
                 name.equals("device_log.txt")
