@@ -169,6 +169,116 @@ public class FileLoggerUploadSnapshotTest {
             FileLogger.releaseUploadSnapshot(snapshot);
         }
     }
+    @Test
+    public void failedSealRollsBackEarlierRenamesAndPreservesPreviouslySealedSnapshot() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File dir = context.getExternalFilesDir(null);
+        assertTrue(dir != null);
+        clearTestLogs(dir);
+
+        File previous = new File(dir, "device_log_2026-12-01.txt");
+        write(previous, "previous retained snapshot\\n");
+        FileLogger.UploadSnapshot priorSnapshot = FileLogger.createUploadSnapshot(context);
+        File priorSealed = priorSnapshot.getFiles().get(0);
+        String priorSealedName = priorSealed.getName();
+        FileLogger.releaseUploadSnapshot(priorSnapshot);
+
+        File archived = new File(dir, "device_log_2026-12-02.txt");
+        File active = new File(dir, "device_log.txt");
+        write(archived, "first file must roll back\\n");
+        write(active, "second file forces seal failure\\n");
+
+        int[] renameCalls = {0};
+        try {
+            FileLogger.createUploadSnapshot(context, (source, target) -> {
+                int call = ++renameCalls[0];
+                if (call == 2) return false;
+                return source.renameTo(target);
+            });
+            fail("second file rename failure must abort snapshot creation");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("unable to seal log file"));
+        }
+
+        assertEquals("first rename, second rename failure, then rollback", 3, renameCalls[0]);
+        assertTrue("first file must be restored by successful rollback", archived.isFile());
+        assertTrue("file whose rename failed must remain at its original path", active.isFile());
+        assertTrue("previously retained snapshot must remain untouched", priorSealed.isFile());
+        assertEquals("first file must retain its contents", "first file must roll back\\n", read(archived));
+        assertEquals("second file must retain its contents", "second file forces seal failure\\n", read(active));
+        assertEquals("only the pre-existing snapshot should remain sealed", 1, uploadSnapshots(dir).length);
+        assertEquals(priorSealedName, uploadSnapshots(dir)[0].getName());
+    }
+
+    @Test
+    public void failedRollbackLeavesNewlySealedFileRecoverableOnNextSnapshotAttempt() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File dir = context.getExternalFilesDir(null);
+        assertTrue(dir != null);
+        clearTestLogs(dir);
+
+        File previous = new File(dir, "device_log_2026-12-01.txt");
+        write(previous, "previous retained snapshot\\n");
+        FileLogger.UploadSnapshot priorSnapshot = FileLogger.createUploadSnapshot(context);
+        File priorSealed = priorSnapshot.getFiles().get(0);
+        FileLogger.releaseUploadSnapshot(priorSnapshot);
+
+        File archived = new File(dir, "device_log_2026-12-02.txt");
+        File active = new File(dir, "device_log.txt");
+        write(archived, "partially sealed but recoverable\\n");
+        write(active, "still at original path\\n");
+
+        int[] renameCalls = {0};
+        try {
+            FileLogger.createUploadSnapshot(context, (source, target) -> {
+                int call = ++renameCalls[0];
+                if (call == 2 || call == 3) return false;
+                return source.renameTo(target);
+            });
+            fail("second file rename failure must abort snapshot creation");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("unable to seal log file"));
+        }
+
+        assertEquals("first rename, second rename failure, then failed rollback", 3, renameCalls[0]);
+        assertFalse("failed rollback means the first original path stays absent", archived.exists());
+        assertTrue("failed rollback must leave the sealed file intact", readUploadSnapshots(dir)
+                .stream().anyMatch(file -> readUnchecked(file).equals("partially sealed but recoverable\\n")));
+        assertTrue("file whose rename failed remains at its original path", active.isFile());
+        assertTrue("previous snapshot remains untouched", priorSealed.isFile());
+
+        FileLogger.UploadSnapshot recovered = FileLogger.createUploadSnapshot(context);
+        try {
+            assertEquals("retry must rediscover prior, partially sealed, and active logs", 3, recovered.getFiles().size());
+            assertTrue(recovered.getFiles().stream().anyMatch(file ->
+                    readUnchecked(file).equals("previous retained snapshot\\n")));
+            assertTrue(recovered.getFiles().stream().anyMatch(file ->
+                    readUnchecked(file).equals("partially sealed but recoverable\\n")));
+            assertTrue(recovered.getFiles().stream().anyMatch(file ->
+                    readUnchecked(file).equals("still at original path\\n")));
+        } finally {
+            FileLogger.releaseUploadSnapshot(recovered);
+        }
+    }
+
+    private static File[] uploadSnapshots(File dir) {
+        File[] files = dir.listFiles((d, name) ->
+                name.startsWith("device_log_upload_") && name.endsWith(".txt"));
+        return files == null ? new File[0] : files;
+    }
+
+    private static List<File> readUploadSnapshots(File dir) {
+        return java.util.Arrays.asList(uploadSnapshots(dir));
+    }
+
+    private static String readUnchecked(File file) {
+        try {
+            return read(file);
+        } catch (Exception error) {
+            throw new AssertionError(error);
+        }
+    }
+
     private static void clearTestLogs(File dir) {
         File[] files = dir.listFiles((d, name) ->
                 name.equals("device_log.txt")

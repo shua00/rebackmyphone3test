@@ -188,7 +188,17 @@ public class FileLogger {
      * New log writes can continue in a fresh device_log.txt while the caller uploads
      * these immutable files. Failed uploads leave the sealed files discoverable for retry.
      */
+    interface RenameOperation {
+        boolean rename(File source, File target);
+    }
+
     static UploadSnapshot createUploadSnapshot(Context context) throws Exception {
+        return createUploadSnapshot(context, File::renameTo);
+    }
+
+    // Package-private overload keeps rename failure injection local to tests; production uses File.renameTo.
+    static UploadSnapshot createUploadSnapshot(Context context, RenameOperation renameOperation) throws Exception {
+        if (renameOperation == null) throw new IllegalArgumentException("renameOperation is required");
         if (!uploadSnapshotActive.compareAndSet(false, true)) {
             throw new IOException("another log upload snapshot is already active");
         }
@@ -220,10 +230,10 @@ public class FileLogger {
                         continue;
                     }
                     File target = new File(dir, "device_log_upload_" + snapshotId + "_" + source.getName());
-                    if (target.exists() || !source.renameTo(target)) {
+                    if (target.exists() || !renameOperation.rename(source, target)) {
                         // Roll back only files renamed by this attempt; prior snapshots remain untouched.
                         for (int i = newlySealed.size() - 1; i >= 0; i--) {
-                            newlySealed.get(i).renameTo(originals.get(i));
+                            renameOperation.rename(newlySealed.get(i), originals.get(i));
                         }
                         throw new IOException("unable to seal log file: " + source.getName());
                     }
