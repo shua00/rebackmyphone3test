@@ -4,7 +4,7 @@
 > 仓库：`shua00/rebackmyphone3test`  
 > 隔离分支：`test/ts-data-02-log-upload-snapshot`  
 > 验证基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`  
-> 当前代码/测试验证提交：`0e285c540c241088ea50d3d2c385e2cf1e43b004`  
+> 当前代码/测试验证提交：`27d242a5b2c0f29f651f38fbdf6c3b080c730b8a`  
 > 生产仓库代码：未修改；未同步；未合并。
 
 ## 1. 风险与根因
@@ -32,8 +32,10 @@
 3. 同一时间只允许一个上传快照租约；释放后可以重新创建快照。
 4. 将快照修改时间设置为超过 7 天，在上传租约仍有效时执行保留清理，确认快照不会被删除。
 5. 连续模拟 8 次失败上传重试，确认已封存快照文件名和原始显示名保持稳定，不会反复嵌套 UUID 前缀。
+6. 第二个文件封存失败时，注入成功回滚，确认先前文件恢复原路径，既有快照不受影响。
+7. 第二个文件封存失败且回滚也失败时，确认已封存文件仍保留为可发现快照，并在下一次快照创建时与既有快照、活动日志一起恢复收集。
 
-测试使用 Robolectric 文件系统和确定性调用；不等于真实 Android 文件系统、真实网络上传或系统进程强杀测试。当前没有对 HTTP 服务端响应/断网进行端到端故障注入。
+测试使用 Robolectric 文件系统和确定性调用。rename失败通过方法参数注入，不改变生产默认路径（仍使用 `File.renameTo()`）；验证了回滚成功及回滚失败后的数据可恢复性，但不等于真实 Android/OEM 文件系统在空间不足、权限拒绝、跨设备挂载等条件下的rename行为。
 
 ## 4. 第二轮真实 HTTP 故障注入与 CI 证据
 
@@ -46,11 +48,12 @@
 
 - 第二轮 HTTP 故障注入 Run：[47026439909](https://github.com/shua00/rebackmyphone3test/actions/runs/47026439909)，head `ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`，8/8 Jobs 成功。
 - 重试文件名修复 Run：[47040001292](https://github.com/shua00/rebackmyphone3test/actions/runs/47040001292)，head `90c3714c58f8cd325f49e7ea41f9218282e48378`，8/8 Jobs 成功。
-- 最新完整 CI Run：[47040906634](https://github.com/shua00/rebackmyphone3test/actions/runs/47040906634)，head `0e285c540c241088ea50d3d2c385e2cf1e43b004`，`completed / success`，8/8 Jobs 成功。
-- 最新成功任务：Python 全套测试、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Android 单元测试与 Debug/Slim Release APK 构建。
-- 最新 Artifact：`app-diagnostic-and-slim-apks`，820,989 bytes，ID `15688865224`。
+- HTTP/真实 FileLogger写入路径 CI Run：[47040906634](https://github.com/shua00/rebackmyphone3test/actions/runs/47040906634)，head `0e285c540c241088ea50d3d2c385e2cf1e43b004`，8/8 Jobs成功。
+- rename失败/回滚故障注入最终 CI Run：[47047132814](https://github.com/shua00/rebackmyphone3test/actions/runs/47047132814)，head `27d242a5b2c0f29f651f38fbdf6c3b080c730b8a`，`completed / success`，8/8 Jobs成功。
+- 最新成功任务：Python全套测试、Windows Socket Binding、Linux/Windows三节点模拟器、Linux/Windows Rescue2模型、Android `testDebugUnitTest`、Debug APK与Slim Release APK构建。
+- 最新 Artifact：`app-diagnostic-and-slim-apks`，821,100 bytes，ID `15690837311`。
 
-先前纯快照 CI Run `47021532733`（8/8）作为基础证据；第二轮本地 HTTP 故障注入最终采用 Run `47026439909`，其 head SHA 与代码提交 `ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5` 精确一致。第三轮修复重试文件名增长后，最终采用 Run `47040001292`，head SHA 与当前代码提交 `90c3714c58f8cd325f49e7ea41f9218282e48378` 精确一致。
+先前纯快照 CI Run `47021532733`（8/8）作为基础证据；第二轮本地 HTTP 故障注入最终采用 Run `47026439909`，其 head SHA 与代码提交 `ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5` 精确一致。第三轮修复重试文件名增长后，Run `47040001292` 与代码提交 `90c3714c58f8cd325f49e7ea41f9218282e48378` 精确一致；第四轮增加真实FileLogger写入路径后，Run `47040906634` 与提交 `0e285c540c241088ea50d3d2c385e2cf1e43b004` 精确一致；第五轮rename失败/回滚故障注入最终采用 Run `47047132814`，与代码/测试提交 `27d242a5b2c0f29f651f38fbdf6c3b080c730b8a` 精确一致。
 
 
 - 二次代码审查补充修正：`TrackingService.uploadLog()` 的 `HttpURLConnection` 现在在 `finally` 中统一 disconnect；即使建立连接后读取/写入/响应处理抛异常，也会释放连接，再释放上传快照租约。此前只在正常响应路径调用 disconnect。
@@ -62,6 +65,7 @@
 - 最小修正：重试时直接复用已封存的 `device_log_upload_*` 文件，不再重复重命名；本次新封存文件单独跟踪，重命名失败时只回滚本次新封存项，不影响此前保留的快照。
 - 新增 `repeatedFailedUploadRetriesDoNotGrowSnapshotFileName`，连续执行 8 次“释放租约但保留快照→重新创建快照”，断言文件名、显示名和文件本身均稳定。
 - 修正提交：`90c3714c58f8cd325f49e7ea41f9218282e48378`；Run `47040001292`，8/8 Jobs 成功。随后将HTTP集成测试中的并发追加改为真实 `FileLogger.log()` 写入，并等待 `fileExecutor` 队列屏障，确认实际写入路径触发的7天保留清理不会删除上传中的快照；测试提交 `0e285c540c241088ea50d3d2c385e2cf1e43b004`，最终Run `47040906634`，8/8 Jobs成功。
+- B级审查后追加rename失败故障注入：部分文件封存后，后续文件rename返回失败；分别验证回滚成功恢复原路径，以及回滚失败时已封存文件继续保留并可由下一次快照创建重新发现。对应最终Run `47047132814`，8/8 Jobs通过。
 - 对当前候选进行并发/生命周期、异常与资源释放、数据一致性/清理策略、测试有效性和反向审查后，未再确认其他静态代码阻塞项；这不证明真实 Android/OEM 文件系统行为，也不替代A级审查。
 
 - 当前证据等级：E3（隔离分支 FileLogger 单元回归 + TrackingService 本地 HTTP 集成故障注入 + 真实 FileLogger.log() 并发写入/保留清理路径 + 完整 CI）。
@@ -76,11 +80,11 @@
 相对隔离分支基线，代码变更涉及：
 - `FileLogger.java`：快照封存、上传租约、快照清理及保留清理保护。
 - `TrackingService.java`：上传流程读取快照，成功后清理快照，finally 释放租约。
-- `FileLoggerUploadSnapshotTest.java`：五项快照/租约/清理/连续重试回归测试。
+- `FileLoggerUploadSnapshotTest.java`：七项快照/租约/清理/连续重试/rename失败与回滚恢复回归测试。
 - `.github/workflows/build.yml`：隔离分支触发过滤加入本专题分支。
 
 未修改测试仓库 `main` 的 workflow；重新核验发现本专题分支本身已能触发完整 CI。未修改生产仓库任何文件。
 
 ## 7. 下一步
 
-保持隔离候选，不合并、不生产同步。B级反向审查已识别并修复连续重试文件名增长问题；下一步优先补充 Android 真机/OEM 文件系统、真实网络中断/远端中途断连和长时间日志增长证据。A级独立审查仍未完成；生产同步必须另行取得用户明确授权，B级本身不构成放行。
+保持隔离候选，不合并、不生产同步。B级反向审查已识别并修复连续重试文件名增长问题；rename失败及回滚成功/失败后的恢复路径已完成隔离自动化验证；下一步补充 Android 真机/OEM 文件系统、真实网络中断/远端中途断连和长时间日志增长证据。A级独立审查仍未完成；生产同步必须另行取得用户明确授权，B级本身不构成放行。
