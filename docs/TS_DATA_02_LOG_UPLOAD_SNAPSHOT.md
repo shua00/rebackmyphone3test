@@ -34,20 +34,27 @@
 
 测试使用 Robolectric 文件系统和确定性调用；不等于真实 Android 文件系统、真实网络上传或系统进程强杀测试。当前没有对 HTTP 服务端响应/断网进行端到端故障注入。
 
-## 4. CI 证据
+## 4. 第二轮真实 HTTP 故障注入与 CI 证据
 
-- Run：[47021532733](https://github.com/shua00/rebackmyphone3test/actions/runs/47021532733)
-- Head SHA：`5bbb78ece24cad2773574be0612df6e6a10891cc`
+新增 `TrackingServiceUploadLogHttpTest`，使用本地可控 `ServerSocket` HTTP 服务端，直接调用真实 `TrackingService.uploadLog()` 上传线程，不 mock FileLogger 快照流程：
+
+1. HTTP 200：服务端收到完整请求体后暂缓响应；测试在上传等待期间追加新日志，并把上传快照时间改为超过 7 天后触发 `cleanOldLogs()`；确认活动快照未被保留清理删除；服务端返回 200 后确认只清理上传快照，新活动日志仍保留。
+2. HTTP 503：服务端收到完整请求体后返回 503；确认上传线程释放租约，未过期的上传快照仍保留供重试。
+
+测试服务器检查 POST 路径、Content-Length 和非空 gzip 请求体。此测试覆盖本地环回 HTTP 的成功/服务端失败响应，不等于蜂窝/Wi-Fi真实断网、TLS、远端服务器中途断连或 OEM 文件系统验证。
+
+- 最新 Run：[47025006964](https://github.com/shua00/rebackmyphone3test/actions/runs/47025006964)
+- Head SHA：`84e08f3caa92ec724d043036fc0faefae75168f6`
 - 结果：`completed / success`，8/8 Jobs 成功。
 - 成功任务：Python 全套测试、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Android 单元测试与 Debug/Slim Release APK 构建。
-- Artifact：`app-diagnostic-and-slim-apks`，820,553 bytes，ID `15680670168`。
+- Artifact：`app-diagnostic-and-slim-apks`，820,561 bytes，ID `15679958869`。
 
-较早提交也曾运行完整 CI；最终判定只采用上述与最新代码提交 SHA 精确对应的 Run。
+先前纯快照 CI Run `47021532733`（8/8）作为基础证据；增加 HTTP 集成故障注入后，最终判定采用 Run `47025006964`，其 head SHA 与本轮最终代码提交精确一致。
 
 ## 5. 验证边界与遗留事项
 
-- 当前证据等级：E3（隔离分支自动化回归与完整 CI）。
-- 尚未完成：独立代码审查、Android 真机/OEM 文件系统验证、真实上传中断/服务端响应故障注入、长时间上传期间持续日志增长测试。
+- 当前证据等级：E3（隔离分支 FileLogger 单元回归 + TrackingService 本地 HTTP 集成故障注入 + 完整 CI）。
+- 尚未完成：独立代码审查、Android 真机/OEM 文件系统验证、真实网络断网/远端服务端中途断连、长时间上传期间持续日志增长测试。
 - 失败上传的保留语义由快照释放/重试单元测试覆盖，但尚未以可控 HTTP 服务端完成完整上传失败集成测试。
 - 该候选没有解决日志内容脱敏、归档策略或 7 天保留期限设计；这些不属于本专题。
 - 生产分支代码、生产测试、生产工作流均未修改；生产同步需要独立审查和用户另行授权。
