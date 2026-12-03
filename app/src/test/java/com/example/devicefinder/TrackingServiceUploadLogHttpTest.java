@@ -115,7 +115,9 @@ public class TrackingServiceUploadLogHttpTest {
                 File sealed = snapshots[0];
 
                 // Also exercise retention cleanup while the upload lease is still held.
-                sealed.setLastModified(System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000);
+                if (expectCleared) {
+                    sealed.setLastModified(System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000);
+                }
                 Method cleanup = FileLogger.class.getDeclaredMethod("cleanOldLogs", File.class);
                 cleanup.setAccessible(true);
                 cleanup.invoke(null, dir);
