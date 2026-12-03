@@ -37,7 +37,7 @@
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
 | [TS_DB_06_STORAGE_PRESSURE_VALIDATION.md](TS_DB_06_STORAGE_PRESSURE_VALIDATION.md) | TS-DB-06 Android LanChatStore 长期运行/存储压力验证记录：Robolectric 规模指标与隔离 CI；不覆盖 Python DB，也不代表真机验收或生产清理策略已实施。 |
 | [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md) | TS-DB-07 Python Outbox 容量/TTL 专题：200 条/8 MiB/7 天 TTL 隔离候选与 CI 证据（Run 46855931048，8/8 Jobs）；当前等待 Draft PR #2 独立审查。Inbox 去重、Peer 身份、终态历史、SQLite 空间维护只登记风险，不属于本专题；生产代码未修改。 |
-| [TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md](TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md) | TS-DATA-02 日志上传快照/并发清理隔离验证：封存快照、上传租约、保留清理保护、本地 HTTP 200/503 故障注入、连续失败重试文件名稳定性修复、真实 FileLogger.log() 并发写入/保留清理路径、rename失败及回滚成功/失败恢复注入，最终 CI Run 47047132814（8/8 Jobs）；B级反向审查已完成但不等于A级独立审查，真机验证待完成，生产未同步。 |
+| [TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md](TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md) | TS-DATA-02 日志上传快照/并发清理隔离验证：封存快照、上传租约、保留清理保护、本地 HTTP 200/503 故障注入、连续失败重试文件名稳定性修复、真实 FileLogger.log() 并发写入/保留清理路径、rename失败及回滚成功/失败恢复注入，最终 CI Run 47047132814（8/8 Jobs）；B级反向审查已完成但不等于A级独立审查；已准备ZTE A2023BH/Redmi Note 8/Redmi 4X真机验证矩阵与D1–D6步骤，尚待执行；生产未同步。 |
 
 ## 2. 项目级架构与跨模块规范
 
