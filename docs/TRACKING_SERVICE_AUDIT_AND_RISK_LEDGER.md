@@ -46,7 +46,7 @@
 | TS-NET-03 | 热点/AP-only 广播 ingress 的实现边界和 OEM 行为未充分验证 | 中 | E1；单文件范围不能证明外部绑定实现 | NEEDS_REVALIDATION | T2 |
 | TS-NET-04 | VPN/移动数据/无互联网 Wi-Fi/故障 Wi-Fi 等网络状态的诊断分类可能不完整 | 中 | E1；需检查快照生成和所有消费方 | NEEDS_REVALIDATION | T2 |
 | TS-DATA-01 | 历史记录按换行裁剪可能破坏多行长消息边界 | 中 | E1 | NEEDS_REVALIDATION | T3 |
-| TS-DATA-02 | 上传日志后删除原文件可能误删上传期间新增内容 | 高 | E1；需复核并发写入与删除实现 | NEEDS_REVALIDATION | T3 |
+| TS-DATA-02 | 日志上传快照与并发写入/保留清理 | 高 | E3：隔离分支 Run 47021532733，8/8 Jobs 成功；快照封存、上传租约、成功后仅清理本次快照、活动上传期间跳过 7 天保留清理均有 Robolectric 回归 | VERIFIED（隔离自动化 CI）；独立审查/真机与真实 HTTP 故障注入待完成；生产未同步 | T3 |
 | TS-DATA-03 | SharedPreferences 读改写并发可能覆盖消息历史 | 中 | E1 | NEEDS_REVALIDATION | T3 |
 | TS-EXEC-01 | maintenanceExecutor 中慢速配对任务可能阻塞路径维护 | 中 | E1；需测量任务时长、队列和拒绝策略 | NEEDS_REVALIDATION | T3 |
 | TS-EXEC-02 | reportExecutor 线程数/裸线程/HTTP 超时和并发边界需量化 | 中 | E1；线程池总数不能直接等同运行时线程数 | NEEDS_REVALIDATION | T3 |
@@ -98,6 +98,7 @@
 
 ## 关联文档
 
+- [TS-DATA-02 日志上传快照隔离验证](TS_DATA_02_LOG_UPLOAD_SNAPSHOT.md)
 - [治理总纲](TRACKING_SERVICE_STABILITY_GOVERNANCE.md)
 - [实施进度](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md)
 - [状态与资源所有权/生命周期契约](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md)
