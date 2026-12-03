@@ -169,11 +169,12 @@
 - 测试仓库：`shua00/rebackmyphone3test`
 - 隔离分支：`test/ts-data-02-log-upload-snapshot`
 - 隔离基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`
-- 最终代码验证提交：`90c3714c58f8cd325f49e7ea41f9218282e48378`
+- 最终代码/测试验证提交：`0e285c540c241088ea50d3d2c385e2cf1e43b004`
 - 第二轮本地 HTTP 集成故障注入提交：`ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`；Run `47026439909`，8/8 Jobs 成功。
 - B级反向审查发现连续失败重试会不断嵌套快照 UUID 前缀，可能导致文件名超长、后续重命名失败；已修复为重试时复用已封存快照，只对本次新日志文件执行重命名。
-- 新增连续 8 次失败重试文件名稳定性测试；修正提交 `90c3714c58f8cd325f49e7ea41f9218282e48378`；最终 Run `47040001292`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
-- Artifact：`app-diagnostic-and-slim-apks`，821,010 bytes，ID `15686748374`。
+- 新增连续 8 次失败重试文件名稳定性测试；修正提交 `90c3714c58f8cd325f49e7ea41f9218282e48378`；Run `47040001292` 8/8 Jobs成功。
+- HTTP集成测试进一步改为通过真实 `FileLogger.log()` 追加日志，并等待 `fileExecutor` 队列屏障，实际执行文件写入与内置保留清理路径；测试提交 `0e285c540c241088ea50d3d2c385e2cf1e43b004`；最终 Run `47040906634`，`completed / success`，8/8 Jobs成功。
+- 最终 Artifact：`app-diagnostic-and-slim-apks`，820,989 bytes，ID `15688865224`。
 - Artifact：`app-diagnostic-and-slim-apks`，820,698 bytes，ID `15681527345`。
 - 二次审查还发现上传连接仅在正常响应路径显式 disconnect；已将 `HttpURLConnection` 生命周期收敛到 `finally`，异常路径也统一断开连接并释放上传租约；最终 Run `47026439909` 已通过。
 - 新增 `TrackingServiceUploadLogHttpTest`：本地可控 HTTP 服务端直连实际 `uploadLog()` 线程，覆盖 HTTP 200 成功清理、HTTP 503 失败保留；服务端延迟响应期间追加活动日志并触发超过 7 天快照的保留清理，验证上传快照不会提前消失、新活动日志不会被误删。

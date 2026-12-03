@@ -4,7 +4,7 @@
 > 仓库：`shua00/rebackmyphone3test`  
 > 隔离分支：`test/ts-data-02-log-upload-snapshot`  
 > 验证基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`  
-> 当前代码验证提交：`90c3714c58f8cd325f49e7ea41f9218282e48378`  
+> 当前代码/测试验证提交：`0e285c540c241088ea50d3d2c385e2cf1e43b004`  
 > 生产仓库代码：未修改；未同步；未合并。
 
 ## 1. 风险与根因
@@ -37,18 +37,18 @@
 
 ## 4. 第二轮真实 HTTP 故障注入与 CI 证据
 
-新增 `TrackingServiceUploadLogHttpTest`，使用本地可控 `ServerSocket` HTTP 服务端，直接调用真实 `TrackingService.uploadLog()` 上传线程，不 mock FileLogger 快照流程：
+新增 `TrackingServiceUploadLogHttpTest`，使用本地可控 `ServerSocket` HTTP 服务端，直接调用真实 `TrackingService.uploadLog()` 上传线程，不 mock FileLogger 快照流程；上传期间通过真实 `FileLogger.log()` 追加日志，并以 `fileExecutor` 队列屏障等待实际文件写入及其内置保留清理执行：
 
 1. HTTP 200：服务端收到完整请求体后暂缓响应；测试在上传等待期间追加新日志，并把上传快照时间改为超过 7 天后触发 `cleanOldLogs()`；确认活动快照未被保留清理删除；服务端返回 200 后确认只清理上传快照，新活动日志仍保留。
 2. HTTP 503：服务端收到完整请求体后返回 503；确认上传线程释放租约，未过期的上传快照仍保留供重试。
 
 测试服务器检查 POST 路径、Content-Length 和非空 gzip 请求体。此测试覆盖本地环回 HTTP 的成功/服务端失败响应，不等于蜂窝/Wi-Fi真实断网、TLS、远端服务器中途断连或 OEM 文件系统验证。
 
-- 最新 Run：[47026439909](https://github.com/shua00/rebackmyphone3test/actions/runs/47026439909)
-- Head SHA：`ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`
-- 结果：`completed / success`，8/8 Jobs 成功。
-- 成功任务：Python 全套测试、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Android 单元测试与 Debug/Slim Release APK 构建。
-- Artifact：`app-diagnostic-and-slim-apks`，820,698 bytes，ID `15681527345`。
+- 第二轮 HTTP 故障注入 Run：[47026439909](https://github.com/shua00/rebackmyphone3test/actions/runs/47026439909)，head `ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`，8/8 Jobs 成功。
+- 重试文件名修复 Run：[47040001292](https://github.com/shua00/rebackmyphone3test/actions/runs/47040001292)，head `90c3714c58f8cd325f49e7ea41f9218282e48378`，8/8 Jobs 成功。
+- 最新完整 CI Run：[47040906634](https://github.com/shua00/rebackmyphone3test/actions/runs/47040906634)，head `0e285c540c241088ea50d3d2c385e2cf1e43b004`，`completed / success`，8/8 Jobs 成功。
+- 最新成功任务：Python 全套测试、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Android 单元测试与 Debug/Slim Release APK 构建。
+- 最新 Artifact：`app-diagnostic-and-slim-apks`，820,989 bytes，ID `15688865224`。
 
 先前纯快照 CI Run `47021532733`（8/8）作为基础证据；第二轮本地 HTTP 故障注入最终采用 Run `47026439909`，其 head SHA 与代码提交 `ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5` 精确一致。第三轮修复重试文件名增长后，最终采用 Run `47040001292`，head SHA 与当前代码提交 `90c3714c58f8cd325f49e7ea41f9218282e48378` 精确一致。
 
@@ -61,10 +61,10 @@
 - 审查发现：原实现对失败上传留下的 `device_log_upload_*` 快照，在每次重试时再次添加 UUID 前缀。文件名会按重试次数持续增长，可能在常见文件系统单文件名长度限制附近导致后续 `renameTo()` 失败，使长期失败后的日志无法顺利重新封存上传。
 - 最小修正：重试时直接复用已封存的 `device_log_upload_*` 文件，不再重复重命名；本次新封存文件单独跟踪，重命名失败时只回滚本次新封存项，不影响此前保留的快照。
 - 新增 `repeatedFailedUploadRetriesDoNotGrowSnapshotFileName`，连续执行 8 次“释放租约但保留快照→重新创建快照”，断言文件名、显示名和文件本身均稳定。
-- 修正提交：`90c3714c58f8cd325f49e7ea41f9218282e48378`；最终 CI Run `47040001292`，8/8 Jobs 成功。
+- 修正提交：`90c3714c58f8cd325f49e7ea41f9218282e48378`；Run `47040001292`，8/8 Jobs 成功。随后将HTTP集成测试中的并发追加改为真实 `FileLogger.log()` 写入，并等待 `fileExecutor` 队列屏障，确认实际写入路径触发的7天保留清理不会删除上传中的快照；测试提交 `0e285c540c241088ea50d3d2c385e2cf1e43b004`，最终Run `47040906634`，8/8 Jobs成功。
 - 对当前候选进行并发/生命周期、异常与资源释放、数据一致性/清理策略、测试有效性和反向审查后，未再确认其他静态代码阻塞项；这不证明真实 Android/OEM 文件系统行为，也不替代A级审查。
 
-- 当前证据等级：E3（隔离分支 FileLogger 单元回归 + TrackingService 本地 HTTP 集成故障注入 + 完整 CI）。
+- 当前证据等级：E3（隔离分支 FileLogger 单元回归 + TrackingService 本地 HTTP 集成故障注入 + 真实 FileLogger.log() 并发写入/保留清理路径 + 完整 CI）。
 - 审查状态：B级多视角反向审查已完成（有明确限制）；A级独立人员审查仍缺少审查账号/人员，不能将B级写成独立审查通过。
 - 尚未完成：Android 真机/OEM 文件系统验证、真实网络断网/远端服务端中途断连、长时间上传期间持续日志增长测试。
 - 失败上传的保留语义由快照释放/重试单元测试覆盖，但尚未以可控 HTTP 服务端完成完整上传失败集成测试。
