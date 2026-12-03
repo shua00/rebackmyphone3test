@@ -1686,7 +1686,7 @@ public class TrackingService extends Service implements LocationListener {
                 String msgUrl = buildApiUrl(getCurrentServerUrl(), "message");
                 if (msgUrl == null) { Log.e("TrackingService", "syncMessageToServer: server_url 非法，跳过"); return; }
                 URL url = new URL(msgUrl);
-                conn = (HttpURLConnection) url.openConnection();
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setRequestProperty("Content-Type", "application/json");
                 conn.setConnectTimeout(5000);
@@ -6404,7 +6404,7 @@ public class TrackingService extends Service implements LocationListener {
                         + (totalOriginalSize / 1024) + "KB → 压缩后 " + (gzipData.length / 1024) + "KB → " + uploadUrl);
 
                 URL url = new URL(fullUrl);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setRequestProperty("Content-Type", "application/gzip");
                 conn.setConnectTimeout(15000);
