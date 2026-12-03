@@ -7,7 +7,7 @@ import android.content.Context;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
@@ -43,7 +43,7 @@ public class TrackingServiceUploadLogHttpTest {
     }
 
     private static void runUploadScenario(int responseCode, boolean expectCleared) throws Exception {
-        Context context = Robolectric.getApplication();
+        Context context = RuntimeEnvironment.getApplication();
         File dir = context.getExternalFilesDir(null);
         assertTrue(dir != null);
         clearTestLogs(dir);
