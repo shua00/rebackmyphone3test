@@ -15,7 +15,6 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
@@ -28,70 +27,59 @@ public class FileLoggerUploadSnapshotTest {
         Context context = RuntimeEnvironment.getApplication();
         File dir = context.getExternalFilesDir(null);
         assertNotNull(dir);
+        clearTestLogs(dir);
         File active = new File(dir, "device_log.txt");
+        File archived = new File(dir, "device_log_2026-12-03.txt");
         write(active, "before upload\n");
+        write(archived, "previous archive\n");
 
-        Object snapshot = createSnapshot(context);
-        List<File> snapshotFiles = snapshotFiles(snapshot);
-        assertEquals(1, snapshotFiles.size());
-        File sealed = snapshotFiles.get(0);
-        assertTrue(sealed.isFile());
-        assertTrue(sealed.getName().startsWith("device_log_upload_"));
+        FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(context);
+        List<File> snapshotFiles = snapshot.getFiles();
+        assertEquals(2, snapshotFiles.size());
+        for (File sealed : snapshotFiles) {
+            assertTrue(sealed.isFile());
+            assertTrue(sealed.getName().startsWith("device_log_upload_"));
+        }
 
         // A log append after snapshot sealing must land in a fresh active file.
         write(active, "arrived during upload\n");
-        finishSnapshot(snapshot, true);
+        int deleted = FileLogger.finishUploadSnapshot(snapshot, true);
 
+        assertEquals(2, deleted);
         assertTrue("new active log must survive successful upload cleanup", active.isFile());
         assertEquals("arrived during upload\n", read(active));
-        assertFalse("only the uploaded snapshot should be deleted", sealed.exists());
+        for (File sealed : snapshotFiles) {
+            assertFalse("only the uploaded snapshot should be deleted", sealed.exists());
+        }
     }
 
     @Test
-    public void unsuccessfulOrNonClearingUploadKeepsSealedSnapshot() throws Exception {
+    public void nonClearingUploadKeepsSealedSnapshotForFutureRetry() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         File dir = context.getExternalFilesDir(null);
         assertNotNull(dir);
+        clearTestLogs(dir);
         File active = new File(dir, "device_log.txt");
         write(active, "retain this log\n");
 
-        Object snapshot = createSnapshot(context);
-        List<File> snapshotFiles = snapshotFiles(snapshot);
+        FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(context);
+        List<File> snapshotFiles = snapshot.getFiles();
         assertEquals(1, snapshotFiles.size());
         File sealed = snapshotFiles.get(0);
 
-        finishSnapshot(snapshot, false);
+        FileLogger.finishUploadSnapshot(snapshot, false);
 
         assertTrue("clearAfter=false must retain the uploaded source snapshot", sealed.isFile());
-        assertTrue("the active path remains available for new writes", !active.exists());
+        assertFalse("the writable active path is rotated away", active.exists());
         assertEquals("retain this log\n", read(sealed));
     }
 
-    private static Object createSnapshot(Context context) throws Exception {
-        Method method = FileLogger.class.getDeclaredMethod("createUploadSnapshot", Context.class);
-        method.setAccessible(true);
-        return method.invoke(null, context);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<File> snapshotFiles(Object snapshot) throws Exception {
-        Method method = snapshot.getClass().getDeclaredMethod("getFiles");
-        method.setAccessible(true);
-        return (List<File>) method.invoke(snapshot);
-    }
-
-    private static void finishSnapshot(Object snapshot, boolean clearAfter) throws Exception {
-        Method method = null;
-        for (Method candidate : FileLogger.class.getDeclaredMethods()) {
-            if (candidate.getName().equals("finishUploadSnapshot")
-                    && candidate.getParameterTypes().length == 2) {
-                method = candidate;
-                break;
-            }
-        }
-        assertNotNull("FileLogger must own snapshot finalization", method);
-        method.setAccessible(true);
-        method.invoke(null, snapshot, clearAfter);
+    private static void clearTestLogs(File dir) {
+        File[] files = dir.listFiles((d, name) ->
+                name.equals("device_log.txt")
+                        || (name.startsWith("device_log_") && name.endsWith(".txt")));
+        if (files == null) return;
+        for (File file : files) file.delete();
     }
 
     private static void write(File file, String text) throws Exception {
