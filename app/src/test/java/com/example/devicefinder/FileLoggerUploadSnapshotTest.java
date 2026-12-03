@@ -122,7 +122,7 @@ public class FileLoggerUploadSnapshotTest {
         assertTrue(dir != null);
         clearTestLogs(dir);
         File active = new File(dir, "device_log.txt");
-        write(active, "old log being uploaded\\n");
+        write(active, "old log being uploaded\n");
 
         FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(context);
         try {
