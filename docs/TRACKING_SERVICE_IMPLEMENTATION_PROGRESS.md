@@ -170,8 +170,10 @@
 - 隔离分支：`test/ts-data-02-log-upload-snapshot`
 - 隔离基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`
 - 最终代码验证提交：`5bbb78ece24cad2773574be0612df6e6a10891cc`
-- CI Run：`47021532733`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
-- Artifact：`app-diagnostic-and-slim-apks`，820,553 bytes，ID `15680670168`。
+- 第二轮真实 HTTP 集成故障注入提交：`84e08f3caa92ec724d043036fc0faefae75168f6`；Run `47025006964`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,561 bytes，ID `15679958869`。
+- 新增 `TrackingServiceUploadLogHttpTest`：本地可控 HTTP 服务端直连实际 `uploadLog()` 线程，覆盖 HTTP 200 成功清理、HTTP 503 失败保留；服务端延迟响应期间追加活动日志并触发超过 7 天快照的保留清理，验证上传快照不会提前消失、新活动日志不会被误删。
+- 失败测试的一次断言将快照人为设为超过 7 天，上传结束后的正常 TTL 清理删除它；经复核属于测试前置条件不一致，已将过期快照测试限制在上传活动期间保护场景，HTTP 503 场景使用未过期快照并通过。
 - 候选方案：FileLogger 单线程封存日志集合；上传线程读取不可变快照；成功且 clearAfter=true 只删除本次快照；失败/不清理保留快照；AtomicBoolean 上传租约拒绝重叠上传；活动上传期间普通 7 天清理跳过快照。
 - 新增 Robolectric 测试四项：成功清理与新活动日志隔离、clearAfter=false 保留、上传租约互斥/释放后重试、活动上传期间过期快照不被保留清理删除。
 - 关键二次审查发现：仅封存文件仍不足以防止 cleanOldLogs() 在上传期间删除旧快照；已补充租约期保护和回归测试。
