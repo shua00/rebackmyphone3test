@@ -26,6 +26,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -108,20 +110,17 @@ public class TrackingServiceUploadLogHttpTest {
                 if (serverFailure.get() != null) throw new AssertionError("local HTTP server failed", serverFailure.get());
 
                 // Snapshot is sealed and the server has received its complete body.
-                // A concurrent append must create a new active file and survive HTTP 200 cleanup.
-                write(active, "written while upload awaits response\n");
                 File[] snapshots = uploadSnapshots(dir);
                 assertTrue("one sealed upload snapshot should exist while request is active", snapshots.length > 0);
                 File sealed = snapshots[0];
 
-                // Also exercise retention cleanup while the upload lease is still held.
+                // Make the snapshot eligible for retention cleanup, then exercise the real FileLogger write path.
                 if (expectCleared) {
                     sealed.setLastModified(System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000);
                 }
-                Method cleanup = FileLogger.class.getDeclaredMethod("cleanOldLogs", File.class);
-                cleanup.setAccessible(true);
-                cleanup.invoke(null, dir);
-                assertTrue("active upload snapshot must survive retention cleanup", sealed.isFile());
+                FileLogger.log(context, "TS_DATA_02_TEST", "written while upload awaits response");
+                awaitFileLoggerWrites();
+                assertTrue("active upload snapshot must survive FileLogger write-triggered retention cleanup", sealed.isFile());
 
                 allowResponse.countDown();
                 waitForLeaseRelease();
@@ -163,6 +162,13 @@ public class TrackingServiceUploadLogHttpTest {
         return bytes;
     }
 
+    private static void awaitFileLoggerWrites() throws Exception {
+        Field field = FileLogger.class.getDeclaredField("fileExecutor");
+        field.setAccessible(true);
+        ExecutorService executor = (ExecutorService) field.get(null);
+        Future<?> barrier = executor.submit(() -> { });
+        barrier.get(10, TimeUnit.SECONDS);
+    }
     private static void waitForLeaseRelease() throws Exception {
         Field field = FileLogger.class.getDeclaredField("uploadSnapshotActive");
         field.setAccessible(true);
