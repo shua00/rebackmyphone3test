@@ -43,13 +43,16 @@
 
 测试服务器检查 POST 路径、Content-Length 和非空 gzip 请求体。此测试覆盖本地环回 HTTP 的成功/服务端失败响应，不等于蜂窝/Wi-Fi真实断网、TLS、远端服务器中途断连或 OEM 文件系统验证。
 
-- 最新 Run：[47025006964](https://github.com/shua00/rebackmyphone3test/actions/runs/47025006964)
-- Head SHA：`84e08f3caa92ec724d043036fc0faefae75168f6`
+- 最新 Run：[47026439909](https://github.com/shua00/rebackmyphone3test/actions/runs/47026439909)
+- Head SHA：`ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`
 - 结果：`completed / success`，8/8 Jobs 成功。
 - 成功任务：Python 全套测试、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 模型、Android 单元测试与 Debug/Slim Release APK 构建。
-- Artifact：`app-diagnostic-and-slim-apks`，820,561 bytes，ID `15679958869`。
+- Artifact：`app-diagnostic-and-slim-apks`，820,698 bytes，ID `15681527345`。
 
-先前纯快照 CI Run `47021532733`（8/8）作为基础证据；增加 HTTP 集成故障注入后，最终判定采用 Run `47025006964`，其 head SHA 与本轮最终代码提交精确一致。
+先前纯快照 CI Run `47021532733`（8/8）作为基础证据；增加 HTTP 集成故障注入后，最终判定采用最新 Run `47026439909`，其 head SHA 与本轮最终代码提交 `ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5` 精确一致。
+
+
+- 二次代码审查补充修正：`TrackingService.uploadLog()` 的 `HttpURLConnection` 现在在 `finally` 中统一 disconnect；即使建立连接后读取/写入/响应处理抛异常，也会释放连接，再释放上传快照租约。此前只在正常响应路径调用 disconnect。
 
 ## 5. 验证边界与遗留事项
 
