@@ -170,8 +170,9 @@
 - 隔离分支：`test/ts-data-02-log-upload-snapshot`
 - 隔离基线：`85b9472b8f121d8dd5d18b2df485c1998cf35add`
 - 最终代码验证提交：`5bbb78ece24cad2773574be0612df6e6a10891cc`
-- 第二轮真实 HTTP 集成故障注入提交：`84e08f3caa92ec724d043036fc0faefae75168f6`；Run `47025006964`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
-- Artifact：`app-diagnostic-and-slim-apks`，820,561 bytes，ID `15679958869`。
+- 第二轮真实 HTTP 集成故障注入提交：`ec2cae48ff9d6b6d0566af6a0a0fcd5add983dc5`；Run `47026439909`，`completed / success`，8/8 Jobs 成功；Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2、Android unit tests、Debug/Slim Release APK 均通过。
+- Artifact：`app-diagnostic-and-slim-apks`，820,698 bytes，ID `15681527345`。
+- 二次审查还发现上传连接仅在正常响应路径显式 disconnect；已将 `HttpURLConnection` 生命周期收敛到 `finally`，异常路径也统一断开连接并释放上传租约；最终 Run `47026439909` 已通过。
 - 新增 `TrackingServiceUploadLogHttpTest`：本地可控 HTTP 服务端直连实际 `uploadLog()` 线程，覆盖 HTTP 200 成功清理、HTTP 503 失败保留；服务端延迟响应期间追加活动日志并触发超过 7 天快照的保留清理，验证上传快照不会提前消失、新活动日志不会被误删。
 - 失败测试的一次断言将快照人为设为超过 7 天，上传结束后的正常 TTL 清理删除它；经复核属于测试前置条件不一致，已将过期快照测试限制在上传活动期间保护场景，HTTP 503 场景使用未过期快照并通过。
 - 候选方案：FileLogger 单线程封存日志集合；上传线程读取不可变快照；成功且 clearAfter=true 只删除本次快照；失败/不清理保留快照；AtomicBoolean 上传租约拒绝重叠上传；活动上传期间普通 7 天清理跳过快照。
