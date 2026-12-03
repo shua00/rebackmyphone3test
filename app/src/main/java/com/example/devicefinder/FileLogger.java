@@ -16,11 +16,19 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileWriter;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.io.IOException;
 
 public class FileLogger {
     private static final String TAG = "FileLogger";
@@ -140,6 +148,87 @@ public class FileLogger {
             }
         } catch (Exception ignored) {
             // ★ 补丁6：同样兜底
+        }
+    }
+
+    /** Immutable file set sealed on the same executor that owns all log writes. */
+    static final class UploadSnapshot {
+        private final List<File> files;
+
+        private UploadSnapshot(List<File> files) {
+            this.files = Collections.unmodifiableList(new ArrayList<>(files));
+        }
+
+        List<File> getFiles() {
+            return files;
+        }
+    }
+
+    /**
+     * Atomically rotates the current log set away from the writable paths.
+     * New log writes can continue in a fresh device_log.txt while the caller uploads
+     * these immutable files. Failed uploads leave the sealed files discoverable for retry.
+     */
+    static UploadSnapshot createUploadSnapshot(Context context) throws Exception {
+        Future<UploadSnapshot> future = fileExecutor.submit(() -> {
+            File dir = context.getExternalFilesDir(null);
+            if (dir == null) throw new IOException("external files directory unavailable");
+            File[] candidates = dir.listFiles((d, name) ->
+                    name.equals(LOG_FILE_NAME) || (name.startsWith(LOG_FILE_PREFIX) && name.endsWith(".txt")));
+            if (candidates == null || candidates.length == 0) {
+                return new UploadSnapshot(Collections.emptyList());
+            }
+            Arrays.sort(candidates, (left, right) -> {
+                if (left.getName().equals(LOG_FILE_NAME)) return 1;
+                if (right.getName().equals(LOG_FILE_NAME)) return -1;
+                return left.getName().compareTo(right.getName());
+            });
+
+            String snapshotId = UUID.randomUUID().toString().replace("-", "");
+            List<File> sealed = new ArrayList<>();
+            List<File> originals = new ArrayList<>();
+            for (File source : candidates) {
+                if (!source.isFile() || source.length() == 0) continue;
+                File target = new File(dir, "device_log_upload_" + snapshotId + "_" + source.getName());
+                if (target.exists() || !source.renameTo(target)) {
+                    // Roll back this sealing attempt while still on the serialized file executor.
+                    for (int i = sealed.size() - 1; i >= 0; i--) {
+                        sealed.get(i).renameTo(originals.get(i));
+                    }
+                    throw new IOException("unable to seal log file: " + source.getName());
+                }
+                originals.add(source);
+                sealed.add(target);
+            }
+            return new UploadSnapshot(sealed);
+        });
+        return await(future);
+    }
+
+    /**
+     * Deletes only the immutable files included in a successfully uploaded snapshot.
+     * When clearAfter is false (or upload failed and this method is not called), the
+     * sealed files remain under the normal archived-log naming filter for a later retry.
+     */
+    static int finishUploadSnapshot(UploadSnapshot snapshot, boolean clearAfter) throws Exception {
+        if (snapshot == null || !clearAfter) return 0;
+        Future<Integer> future = fileExecutor.submit(() -> {
+            int deleted = 0;
+            for (File file : snapshot.getFiles()) {
+                if (file.exists() && file.delete()) deleted++;
+            }
+            return deleted;
+        });
+        return await(future);
+    }
+
+    private static <T> T await(Future<T> future) throws Exception {
+        try {
+            return future.get();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new RuntimeException(cause);
         }
     }
 
