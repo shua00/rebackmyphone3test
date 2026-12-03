@@ -1335,9 +1335,9 @@ public class TrackingServiceLifecycleTest {
         ShadowConnectivityManager shadow = Shadows.shadowOf(cm);
         java.util.concurrent.atomic.AtomicReference<Throwable> registrationFailure =
                 new java.util.concurrent.atomic.AtomicReference<>();
-        java.util.concurrent.atomic.AtomicReference<Throwable> destroyFailure =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        CountDownLatch destroyReturned = new CountDownLatch(1);
+        Thread registration = null;
+        Thread releaseRegistration = null;
+        boolean destroyed = false;
         try {
             Thread startup = (Thread) field(service, "startupThread");
             if (startup != null) {
@@ -1346,7 +1346,7 @@ public class TrackingServiceLifecycleTest {
             }
             Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
             register.setAccessible(true);
-            Thread registration = new Thread(() -> {
+            registration = new Thread(() -> {
                 try {
                     register.invoke(service);
                 } catch (Throwable failure) {
@@ -1360,42 +1360,45 @@ public class TrackingServiceLifecycleTest {
             assertEquals("first platform callback must already be registered", 1,
                     shadow.getNetworkCallbacks().size());
 
-            Thread destroy = new Thread(() -> {
+            // Keep the test thread as the Robolectric lifecycle caller. A separate releaser
+            // opens the registration barrier after a bounded delay while destroy() waits
+            // synchronously for ServiceRegistrationGate.close() to acquire the same lock.
+            releaseRegistration = new Thread(() -> {
                 try {
-                    controller.destroy();
-                } catch (Throwable failure) {
-                    destroyFailure.set(failure);
+                    Thread.sleep(150L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 } finally {
-                    destroyReturned.countDown();
+                    BlockingNetworkRegistrationService.allowWifiRegistration.countDown();
                 }
-            }, "test-service-destroy");
-            destroy.start();
-            assertFalse("Service destroy must wait while registration owns the gate",
-                    destroyReturned.await(100, TimeUnit.MILLISECONDS));
+            }, "test-release-network-registration");
+            releaseRegistration.start();
 
-            BlockingNetworkRegistrationService.allowWifiRegistration.countDown();
+            long destroyStartedAt = System.nanoTime();
+            controller.destroy();
+            destroyed = true;
+            long destroyElapsedMs = TimeUnit.NANOSECONDS.toMillis(
+                    System.nanoTime() - destroyStartedAt);
+
+            assertTrue("Service destroy must wait for the in-flight platform registration",
+                    destroyElapsedMs >= 100L);
+            releaseRegistration.join(2000L);
             registration.join(2000L);
-            destroy.join(3000L);
             assertFalse("registration thread must finish", registration.isAlive());
-            assertFalse("destroy thread must finish", destroy.isAlive());
             assertNull("registration must not throw", registrationFailure.get());
-            assertNull("destroy must not throw", destroyFailure.get());
-            assertTrue("destroy must complete after registration leaves the gate",
-                    destroyReturned.getCount() == 0L);
             assertTrue("destroy must unregister both platform callbacks",
                     shadow.getNetworkCallbacks().isEmpty());
             assertTrue("registration gate must be closed",
                     ((ServiceRegistrationGate) field(service, "registrationGate")).isClosed());
         } finally {
             BlockingNetworkRegistrationService.allowWifiRegistration.countDown();
-            if (destroyReturned.getCount() != 0L) {
-                controller.destroy();
-            }
+            if (releaseRegistration != null) releaseRegistration.join(1000L);
+            if (registration != null) registration.join(2000L);
+            if (!destroyed) controller.destroy();
             BlockingNetworkRegistrationService.wifiRegistrationEntered = null;
             BlockingNetworkRegistrationService.allowWifiRegistration = null;
         }
     }
-
 
     @Test
     public void actualRegistrationEntrypointsRejectCallsAfterServiceDestroy() throws Exception {
