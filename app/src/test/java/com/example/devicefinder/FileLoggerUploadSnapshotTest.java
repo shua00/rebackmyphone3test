@@ -115,6 +115,30 @@ public class FileLoggerUploadSnapshotTest {
         }
     }
 
+    @Test
+    public void retentionCleanupDoesNotDeleteSnapshotWhileUploadLeaseIsActive() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File dir = context.getExternalFilesDir(null);
+        assertTrue(dir != null);
+        clearTestLogs(dir);
+        File active = new File(dir, "device_log.txt");
+        write(active, "old log being uploaded\\n");
+
+        FileLogger.UploadSnapshot snapshot = FileLogger.createUploadSnapshot(context);
+        try {
+            File sealed = snapshot.getFiles().get(0);
+            sealed.setLastModified(System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000);
+
+            java.lang.reflect.Method cleanup = FileLogger.class.getDeclaredMethod("cleanOldLogs", File.class);
+            cleanup.setAccessible(true);
+            cleanup.invoke(null, dir);
+
+            assertTrue("retention cleanup must not remove a snapshot owned by an active upload", sealed.isFile());
+        } finally {
+            FileLogger.releaseUploadSnapshot(snapshot);
+        }
+    }
+
     private static void clearTestLogs(File dir) {
         File[] files = dir.listFiles((d, name) ->
                 name.equals("device_log.txt")
