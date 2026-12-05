@@ -771,17 +771,40 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertNotNull(store);
             store.getWritableDatabase();
 
-            InetAddress loopback = InetAddress.getByName("127.0.0.1");
-            receiver = new DatagramSocket(new InetSocketAddress(loopback, 0));
+            Inet4Address localAddress = null;
+            Inet4Address broadcastAddress = null;
+            short prefixLength = -1;
+            java.util.Enumeration<java.net.NetworkInterface> interfaces =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements() && localAddress == null) {
+                java.net.NetworkInterface networkInterface = interfaces.nextElement();
+                if (!networkInterface.isUp() || networkInterface.isLoopback()) continue;
+                for (java.net.InterfaceAddress interfaceAddress : networkInterface.getInterfaceAddresses()) {
+                    InetAddress candidate = interfaceAddress.getAddress();
+                    InetAddress candidateBroadcast = interfaceAddress.getBroadcast();
+                    short candidatePrefix = interfaceAddress.getNetworkPrefixLength();
+                    if (candidate instanceof Inet4Address && candidate.isSiteLocalAddress()
+                            && !candidate.isLoopbackAddress()
+                            && candidateBroadcast instanceof Inet4Address
+                            && candidatePrefix > 0 && candidatePrefix <= 30) {
+                        localAddress = (Inet4Address) candidate;
+                        broadcastAddress = (Inet4Address) candidateBroadcast;
+                        prefixLength = candidatePrefix;
+                        break;
+                    }
+                }
+            }
+            assertNotNull("CI must expose a site-local IPv4 interface for the real UDP integration",
+                    localAddress);
+            receiver = new DatagramSocket(null);
+            receiver.bind(new InetSocketAddress(0));
             receiver.setSoTimeout(1500);
-            String peerIp = "127.0.0.1";
+            String peerIp = localAddress.getHostAddress();
             int peerPort = receiver.getLocalPort();
 
             LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
-                    "outbox-real-send-loopback",
-                    (Inet4Address) InetAddress.getByName("127.0.0.2"),
-                    8,
-                    (Inet4Address) InetAddress.getByName("127.255.255.255"));
+                    "outbox-real-send-local-interface",
+                    localAddress, prefixLength, broadcastAddress);
             lifecycle.reconcileCompletePlan(Collections.singletonList(path));
             LanPathVersion originalVersion = lifecycle.versionFor(path.identity());
             assertNotNull(originalVersion);
@@ -793,13 +816,13 @@ public class TrackingServicePeerChallengeHandlerTest {
 
             oldOwner = new LanPathResourceOwner(originalVersion, lifecycle);
             oldSocket = new DatagramSocket(null);
-            oldSocket.bind(new InetSocketAddress(loopback, 0));
+            oldSocket.bind(new InetSocketAddress(localAddress, 0));
             oldLease = runtime.register(fingerprint, oldSocket, originalVersion, oldOwner);
             assertTrue(store.upsertPeer(peerId, "android", "android-main", "test-lan",
                     peerIp, peerPort, now, expiresAt, fingerprint,
                     oldLease.generation, serviceInstanceId));
             registry.recordVerifiedPeer(peerId, fingerprint,
-                    new InetSocketAddress(loopback, peerPort), now, expiresAt,
+                    new InetSocketAddress(localAddress, peerPort), now, expiresAt,
                     oldSocket, oldLease.generation);
             assertTrue(store.markPeerRouteRegistryAdmitted(peerId, peerIp, peerPort,
                     now, fingerprint, oldLease.generation, serviceInstanceId));
@@ -813,7 +836,7 @@ public class TrackingServicePeerChallengeHandlerTest {
 
             samePathOwner = new LanPathResourceOwner(originalVersion, lifecycle);
             samePathSocket = new DatagramSocket(null);
-            samePathSocket.bind(new InetSocketAddress(loopback, 0));
+            samePathSocket.bind(new InetSocketAddress(localAddress, 0));
             samePathLease = runtime.register(
                     fingerprint, samePathSocket, originalVersion, samePathOwner);
             assertEquals("same-path socket replacement retains Path Generation",
@@ -881,7 +904,7 @@ public class TrackingServicePeerChallengeHandlerTest {
 
             changedPathOwner = new LanPathResourceOwner(changedVersion, lifecycle);
             changedPathSocket = new DatagramSocket(null);
-            changedPathSocket.bind(new InetSocketAddress(loopback, 0));
+            changedPathSocket.bind(new InetSocketAddress(localAddress, 0));
             changedPathLease = runtime.register(
                     fingerprint, changedPathSocket, changedVersion, changedPathOwner);
             publishPrimaryPath(service, path, changedVersion, changedPathOwner,
