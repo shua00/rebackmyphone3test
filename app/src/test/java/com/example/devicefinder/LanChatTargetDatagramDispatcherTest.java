@@ -351,4 +351,63 @@ public class LanChatTargetDatagramDispatcherTest {
         }
     }
 
+    @Test
+    public void attemptReservationIsNotFinalAckAndFragmentBitmapRemainsAuthoritative() throws Exception {
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        String messageId = "reserved-state-is-not-acked";
+        Map<String, InetSocketAddress> routes = new LinkedHashMap<>();
+        routes.put("android-a", new InetSocketAddress(loopback, 8888));
+        assertTrue(store.enqueueWithRecipientSnapshot(
+                messageId, "desktop-peer", "reservation state body", 1236L, routes));
+
+        assertTrue("fragment progress initializes while target is pending",
+                store.initializeTargetFragmentProgress(messageId, "android-a", 2));
+        assertTrue("authenticated fragment zero ACK is persisted",
+                store.acknowledgeTargetFragment(messageId, "android-a", 0));
+        assertTrue("attempt budget reservation succeeds",
+                store.markAttempt(messageId, "android-a", "127.0.0.1:8888", ""));
+
+        assertFalse("reserved send state must not be mistaken for final delivery ACK",
+                store.isTargetAcked(messageId, "android-a"));
+        assertTrue("the acknowledged fragment remains suppressed",
+                store.isTargetFragmentAcked(messageId, "android-a", 0));
+        assertFalse("unacknowledged fragment remains eligible after attempt reservation",
+                store.isTargetFragmentAcked(messageId, "android-a", 1));
+
+        LanChatTargetDispatchCoordinator coordinator =
+                new LanChatTargetDispatchCoordinator(new LanChatTargetDispatchGate(),
+                        new LanChatTargetDispatchCoordinator.TargetState() {
+                            @Override public boolean isTargetAcked(String id, String peerId) {
+                                return store.isTargetAcked(id, peerId);
+                            }
+                            @Override public boolean isTargetFragmentAcked(String id, String peerId, int index) {
+                                return store.isTargetFragmentAcked(id, peerId, index);
+                            }
+                        });
+        java.util.concurrent.atomic.AtomicInteger sends = new java.util.concurrent.atomic.AtomicInteger();
+        assertTrue("reserved target may send its remaining fragment",
+                coordinator.dispatchIfPending(messageId, "android-a", 1, false, () -> {
+                    sends.incrementAndGet();
+                    return true;
+                }));
+        assertFalse("already ACKed fragment must remain suppressed",
+                coordinator.dispatchIfPending(messageId, "android-a", 0, false, () -> {
+                    sends.incrementAndGet();
+                    return true;
+                }));
+        assertEquals(1, sends.get());
+
+        assertTrue("final authenticated ACK commits",
+                coordinator.runExclusive(messageId, "android-a",
+                        () -> store.acknowledge(messageId, "android-a")));
+        assertTrue("only final ACK closes the target",
+                store.isTargetAcked(messageId, "android-a"));
+        assertFalse("final ACK suppresses subsequent fragment sends",
+                coordinator.dispatchIfPending(messageId, "android-a", 1, false, () -> {
+                    sends.incrementAndGet();
+                    return true;
+                }));
+        assertEquals(1, sends.get());
+    }
+
 }
