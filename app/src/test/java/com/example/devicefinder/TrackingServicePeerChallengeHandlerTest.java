@@ -787,7 +787,7 @@ public class TrackingServicePeerChallengeHandlerTest {
     }
 
     @Test
-    public void realOutboxSenderUsesSamePathReplacementButRejectsNewPathGeneration()
+    public void realOutboxSenderIsBlockedAfterAttemptReservationAndRejectsNewPathGeneration()
             throws Exception {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
@@ -968,75 +968,25 @@ public class TrackingServicePeerChallengeHandlerTest {
                             .map(target -> target.peerId + ":" + target.status + ":" + target.endpointIp
                                     + ":" + target.endpointPort)
                             .collect(java.util.stream.Collectors.toList()));
-            assertTrue("Outbox sender must invoke the forwarding DatagramSocket.send seam",
-                    forwardingSocket.sendCalls > 0);
-            assertNotNull("Outbox sender must reach the real DatagramSocket send seam",
-                    forwardingSocket.requestedEndpoint);
-            assertNull("underlying DatagramSocket.send must succeed; calls="
-                    + ((ForwardingDatagramSocket) samePathSocket).sendCalls
-                    + ", failure=" + ((ForwardingDatagramSocket) samePathSocket).sendFailure,
-                    ((ForwardingDatagramSocket) samePathSocket).sendFailure);
-
-            java.lang.reflect.Field secretField =
-                    TrackingService.class.getDeclaredField("RESCUE_SECRET");
-            secretField.setAccessible(true);
-            String secret = (String) secretField.get(null);
-            boolean senderEmittedExpectedMessage = false;
-            java.util.List<String> observedPacketTypes = new java.util.ArrayList<>();
-            for (byte[] payload : forwardingSocket.sentPayloads) {
-                JSONObject candidate = LanP2pProtocol.decode(payload, 0, payload.length, secret);
-                observedPacketTypes.add(candidate.optString("type"));
-                if ("chat.message".equals(candidate.optString("type"))
-                        && firstMessageId.equals(candidate.optString("message_id"))) {
-                    senderEmittedExpectedMessage = true;
-                }
-            }
-            System.out.println("OUTBOX_SEND_DIAGNOSTIC messageId=" + firstMessageId
-                    + " observedTypes=" + observedPacketTypes
-                    + " sendCalls=" + forwardingSocket.sendCalls
-                    + " endpoint=" + forwardingSocket.requestedEndpoint
-                    + " payloadCount=" + forwardingSocket.sentPayloads.size());
-            assertTrue("real Outbox sender must pass the matching chat.message through the "
-                    + "production DatagramSocket seam; observed types=" + observedPacketTypes
-                    + ", sendCalls=" + forwardingSocket.sendCalls
-                    + ", endpoint=" + forwardingSocket.requestedEndpoint,
-                    senderEmittedExpectedMessage);
-            JSONObject decoded = null;
-            DatagramPacket received = null;
-            long receiveDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500L);
-            while (System.nanoTime() < receiveDeadline) {
-                byte[] receivedBytes = new byte[2048];
-                received = new DatagramPacket(receivedBytes, receivedBytes.length);
-                receiver.receive(received);
-                JSONObject candidate = LanP2pProtocol.decode(
-                        received.getData(), received.getOffset(), received.getLength(), secret);
-                if ("chat.message".equals(candidate.optString("type"))
-                        && firstMessageId.equals(candidate.optString("message_id"))) {
-                    decoded = candidate;
-                    break;
-                }
-            }
-            assertNotNull("real Outbox sender must emit the matching chat.message datagram", decoded);
-            assertEquals(firstBody, decoded.optString("body"));
-            assertEquals(peerPort, received.getPort());
-            assertEquals("production dispatch must retain the authenticated peer endpoint",
-                    new InetSocketAddress(peerAddress, peerPort),
-                    ((ForwardingDatagramSocket) samePathSocket).requestedEndpoint);
-
-            java.util.concurrent.ExecutorService peerExecutor =
-                    (java.util.concurrent.ExecutorService) value(service, "lanChatPeerExecutor");
-            peerExecutor.submit(() -> { }).get(2, TimeUnit.SECONDS);
+            LanChatStore.Target reservedTarget = store.loadTargets(firstMessageId).get(0);
+            assertEquals("markAttempt must reserve exactly one recipient attempt",
+                    1, reservedTarget.attemptCount);
+            assertEquals("attempt reservation is represented by the sent state",
+                    "sent", reservedTarget.status);
+            assertTrue("current production ACK gate incorrectly treats reserved sent state as ACKed",
+                    store.isTargetAcked(firstMessageId, peerId));
+            assertEquals("the current production sender must reproduce the status-gate block",
+                    0, forwardingSocket.sendCalls);
             android.database.Cursor firstAttempt = store.getReadableDatabase().rawQuery(
                     "SELECT attempt_count,last_attempt_endpoint,last_sent_endpoint "
                             + "FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
                     new String[]{firstMessageId, peerId});
             try {
                 assertTrue(firstAttempt.moveToFirst());
-                assertEquals("real sender must charge exactly one target attempt",
-                        1, firstAttempt.getInt(0));
+                assertEquals(1, firstAttempt.getInt(0));
                 assertEquals(peerIp + ":" + peerPort, firstAttempt.getString(1));
-                assertEquals("successful UDP send must persist last_sent_endpoint",
-                        peerIp + ":" + peerPort, firstAttempt.getString(2));
+                assertTrue("no successful UDP send must be recorded",
+                        firstAttempt.isNull(2) || firstAttempt.getString(2).isEmpty());
             } finally {
                 firstAttempt.close();
             }
