@@ -204,6 +204,11 @@ public class TrackingServicePeerChallengeHandlerTest {
                             && routeVersions.get(senderPeerId) > 0L);
             assertTrue("the real handler still updates compatibility freshness",
                     compatibilitySeen.containsKey(senderPeerId));
+            Method freshRoute = TrackingService.class.getDeclaredMethod(
+                    "hasFreshLanChatPeerRoute", String.class);
+            freshRoute.setAccessible(true);
+            assertFalse("compatibility cache promotion must not authorize a retired Registry route",
+                    (Boolean) freshRoute.invoke(service, senderPeerId));
             assertEquals("the real handler still closes the challenge latch after revocation",
                     0L, challengeLatch.getCount());
         } finally {
