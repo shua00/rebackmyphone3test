@@ -720,6 +720,8 @@ public class TrackingServicePeerChallengeHandlerTest {
         private final InetAddress forwardAddress;
         private final int forwardPort;
         volatile InetSocketAddress requestedEndpoint;
+        volatile String sendFailure;
+        volatile int sendCalls;
 
         ForwardingDatagramSocket(InetAddress bindAddress,
                 InetAddress forwardAddress, int forwardPort) throws java.net.SocketException {
@@ -731,9 +733,15 @@ public class TrackingServicePeerChallengeHandlerTest {
         @Override
         public void send(DatagramPacket packet) throws java.io.IOException {
             requestedEndpoint = new InetSocketAddress(packet.getAddress(), packet.getPort());
+            sendCalls++;
             DatagramPacket forwarded = new DatagramPacket(packet.getData(), packet.getOffset(),
                     packet.getLength(), forwardAddress, forwardPort);
-            super.send(forwarded);
+            try {
+                super.send(forwarded);
+            } catch (java.io.IOException failure) {
+                sendFailure = failure.getClass().getName() + ": " + failure.getMessage();
+                throw failure;
+            }
         }
     }
 
@@ -917,6 +925,10 @@ public class TrackingServicePeerChallengeHandlerTest {
             transmit.invoke(service, firstBody, firstMessageId);
             assertNotNull("Outbox sender must reach the real DatagramSocket send seam",
                     ((ForwardingDatagramSocket) samePathSocket).requestedEndpoint);
+            assertNull("underlying DatagramSocket.send must succeed; calls="
+                    + ((ForwardingDatagramSocket) samePathSocket).sendCalls
+                    + ", failure=" + ((ForwardingDatagramSocket) samePathSocket).sendFailure,
+                    ((ForwardingDatagramSocket) samePathSocket).sendFailure);
 
             java.lang.reflect.Field secretField =
                     TrackingService.class.getDeclaredField("RESCUE_SECRET");
