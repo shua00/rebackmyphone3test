@@ -9244,7 +9244,11 @@ while True:rt.sleep(1)
                     open(release, "w").close()
                     self._wait_file(rebound, proc, timeout=20)
 
-                    # The second Listener receives the tail fragment and can finish
+
+                    # The old Message-lane task must drain before the tail fragment is
+                    # submitted: the production Dispatcher has one serial Message lane.
+                    # Otherwise the tail waits behind the deliberately paused old task.
+                    # The second Listener can then complete from the durable first fragment.
                     # the durable message using the first generation's stored fragment.
                     sender_b.sendto(encode_packet(fragments[1], "p0-audit-secret"),
                                     ("127.0.0.1", port))
@@ -9268,8 +9272,8 @@ while True:rt.sleep(1)
                     self.assertEqual(2, len(rows), "durable fragments did not survive Listener rebind")
                     with sqlite3.connect(db) as conn:
                         claimed = conn.execute(
-                            "SELECT COUNT(*) FROM received_chat_messages WHERE receiver_scope=? AND message_id=?",
-                            (scope, "fragment-generation-message")).fetchone()[0]
+                            "SELECT COUNT(*) FROM received_chat_messages WHERE receiver_scope=? AND sender=? AND message_key=?",
+                            (scope, "fragment-peer", "fragment-generation-message")).fetchone()[0]
                     self.assertEqual(1, claimed, "reassembled message was not durably claimed exactly once")
 
                     # Releasing the old worker makes it attempt its Fragment ACK on
@@ -9350,8 +9354,8 @@ while True:rt.sleep(1)
                     # The complete logical message has committed before Listener retirement.
                     with sqlite3.connect(db) as conn:
                         claimed = conn.execute(
-                            "SELECT COUNT(*) FROM received_chat_messages WHERE receiver_scope=? AND message_id=?",
-                            (scope, "fragment-final-ack-message")).fetchone()[0]
+                            "SELECT COUNT(*) FROM received_chat_messages WHERE receiver_scope=? AND sender=? AND message_key=?",
+                            (scope, "fragment-final-peer", "fragment-final-ack-message")).fetchone()[0]
                     self.assertEqual(1, claimed)
 
                     trigger.sendto(b"TRIGGER_FAIL", ("127.0.0.1", port))
