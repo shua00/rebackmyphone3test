@@ -748,6 +748,11 @@ public class TrackingServicePeerChallengeHandlerTest {
             }
         }
 
+        void sendRelayProbe() throws java.io.IOException {
+            byte[] payload = "relay probe".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            relaySocket.send(new DatagramPacket(payload, payload.length, forwardAddress, forwardPort));
+        }
+
         @Override
         public void close() {
             super.close();
@@ -893,7 +898,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             });
 
             samePathOwner = new LanPathResourceOwner(originalVersion, lifecycle);
-            samePathSocket = new ForwardingDatagramSocket(localAddress, InetAddress.getLoopbackAddress(), peerPort);
+            samePathSocket = new ForwardingDatagramSocket(localAddress, InetAddress.getByName("127.0.0.1"), peerPort);
             samePathLease = runtime.register(
                     fingerprint, samePathSocket, originalVersion, samePathOwner);
             assertEquals("same-path socket replacement retains Path Generation",
@@ -934,9 +939,19 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertTrue("the current primary listener path must be usable",
                     (Boolean) usablePath.invoke(service));
 
+            ForwardingDatagramSocket forwardingSocket =
+                    (ForwardingDatagramSocket) samePathSocket;
+            forwardingSocket.sendRelayProbe();
+            DatagramPacket relayProbe = new DatagramPacket(new byte[64], 64);
+            receiver.receive(relayProbe);
+            assertEquals("relay probe", new String(relayProbe.getData(), relayProbe.getOffset(),
+                    relayProbe.getLength(), java.nio.charset.StandardCharsets.UTF_8));
+
             transmit.invoke(service, firstBody, firstMessageId);
+            assertTrue("Outbox sender must invoke the forwarding DatagramSocket.send seam",
+                    forwardingSocket.sendCalls > 0);
             assertNotNull("Outbox sender must reach the real DatagramSocket send seam",
-                    ((ForwardingDatagramSocket) samePathSocket).requestedEndpoint);
+                    forwardingSocket.requestedEndpoint);
             assertNull("underlying DatagramSocket.send must succeed; calls="
                     + ((ForwardingDatagramSocket) samePathSocket).sendCalls
                     + ", failure=" + ((ForwardingDatagramSocket) samePathSocket).sendFailure,
