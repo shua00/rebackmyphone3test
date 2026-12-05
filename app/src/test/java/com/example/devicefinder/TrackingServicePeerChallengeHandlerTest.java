@@ -975,6 +975,11 @@ public class TrackingServicePeerChallengeHandlerTest {
                     senderEmittedExpectedMessage = true;
                 }
             }
+            System.out.println("OUTBOX_SEND_DIAGNOSTIC messageId=" + firstMessageId
+                    + " observedTypes=" + observedPacketTypes
+                    + " sendCalls=" + forwardingSocket.sendCalls
+                    + " endpoint=" + forwardingSocket.requestedEndpoint
+                    + " payloadCount=" + forwardingSocket.sentPayloads.size());
             assertTrue("real Outbox sender must pass the matching chat.message through the "
                     + "production DatagramSocket seam; observed types=" + observedPacketTypes
                     + ", sendCalls=" + forwardingSocket.sendCalls
