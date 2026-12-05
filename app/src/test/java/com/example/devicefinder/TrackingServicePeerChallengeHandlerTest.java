@@ -857,7 +857,6 @@ public class TrackingServicePeerChallengeHandlerTest {
             oldSocket = new DatagramSocket(null);
             oldSocket.bind(new InetSocketAddress(localAddress, 0));
             oldLease = runtime.register(fingerprint, oldSocket, originalVersion, oldOwner);
-            registry.registerListener(fingerprint, oldSocket, originalVersion, oldOwner);
             assertTrue(store.upsertPeer(peerId, "android", "android-main", "test-lan",
                     peerIp, peerPort, now, expiresAt, fingerprint,
                     oldLease.generation, serviceInstanceId));
@@ -878,7 +877,6 @@ public class TrackingServicePeerChallengeHandlerTest {
             samePathSocket = new ForwardingDatagramSocket(localAddress, loopback, peerPort);
             samePathLease = runtime.register(
                     fingerprint, samePathSocket, originalVersion, samePathOwner);
-            registry.registerListener(fingerprint, samePathSocket, originalVersion, samePathOwner);
             assertEquals("same-path socket replacement retains Path Generation",
                     oldLease.generation, samePathLease.generation);
             publishPrimaryPath(service, path, originalVersion, samePathOwner,
@@ -983,7 +981,6 @@ public class TrackingServicePeerChallengeHandlerTest {
             changedPathSocket.bind(new InetSocketAddress(localAddress, 0));
             changedPathLease = runtime.register(
                     fingerprint, changedPathSocket, changedVersion, changedPathOwner);
-            registry.registerListener(fingerprint, changedPathSocket, changedVersion, changedPathOwner);
             publishPrimaryPath(service, path, changedVersion, changedPathOwner,
                     changedPathSocket, 74L);
 
