@@ -715,3 +715,226 @@ public class TrackingServicePeerChallengeHandlerTest {
     }
 
 }
+
+
+    private static void publishPrimaryPath(TrackingService service, LanNetworkPath path,
+            LanPathVersion version, LanPathResourceOwner owner,
+            DatagramSocket socket, long socketGeneration) throws Exception {
+        LanChatListenerInstance instance =
+                new LanChatListenerInstance(path.diagnosticFingerprint(), version, owner);
+        assertTrue("listener instance must attach the exact replacement socket",
+                instance.attachSocket(socket));
+        LanTransferPathSet pathSet = LanTransferPathSet.select(
+                Collections.<LanNetworkPath>emptyList(),
+                Collections.singletonList(path),
+                Collections.<String>emptySet());
+        field(service, "lanChatListenerPathPlan").set(
+                service, LanChatListenerPathPlan.from(pathSet));
+        field(service, "rescueSocketBoundPath").set(service, path);
+        field(service, "activeLanChatListenerInstance").set(service, instance);
+        field(service, "rescueSocketPathFingerprint").set(
+                service, path.diagnosticFingerprint());
+        field(service, "rescueSocketRef").set(service, socket);
+        ((java.util.concurrent.atomic.AtomicLong) value(service, "lanSocketGeneration"))
+                .set(socketGeneration);
+    }
+
+    @Test
+    public void realOutboxSenderUsesSamePathReplacementButRejectsNewPathGeneration()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        DatagramSocket receiver = null;
+        DatagramSocket oldSocket = null;
+        DatagramSocket samePathSocket = null;
+        DatagramSocket changedPathSocket = null;
+        LanPathResourceOwner oldOwner = null;
+        LanPathResourceOwner samePathOwner = null;
+        LanPathResourceOwner changedPathOwner = null;
+        LanChatListenerRuntime.Lease oldLease = null;
+        LanChatListenerRuntime.Lease samePathLease = null;
+        LanChatListenerRuntime.Lease changedPathLease = null;
+        try {
+            Thread startup = (Thread) value(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanPathLifecycle lifecycle =
+                    (LanPathLifecycle) value(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+            LanChatPathRegistry registry =
+                    (LanChatPathRegistry) value(service, "lanChatPathRegistry");
+            LanDispatchGate gate = (LanDispatchGate) value(service, "lanDispatchGate");
+            LanChatStore store = (LanChatStore) value(service, "lanChatStore");
+            assertNotNull(store);
+            store.getWritableDatabase();
+
+            InetAddress loopback = InetAddress.getByName("127.0.0.1");
+            receiver = new DatagramSocket(new InetSocketAddress(loopback, 0));
+            receiver.setSoTimeout(1500);
+            String peerIp = "127.0.0.1";
+            int peerPort = receiver.getLocalPort();
+
+            LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
+                    "outbox-real-send-loopback",
+                    (Inet4Address) InetAddress.getByName("127.0.0.2"),
+                    8,
+                    (Inet4Address) InetAddress.getByName("127.255.255.255"));
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion originalVersion = lifecycle.versionFor(path.identity());
+            assertNotNull(originalVersion);
+            String fingerprint = path.diagnosticFingerprint();
+            String serviceInstanceId = (String) value(service, "serviceInstanceId");
+            String peerId = "outbox-real-send-peer";
+            long now = System.currentTimeMillis();
+            long expiresAt = now + 120_000L;
+
+            oldOwner = new LanPathResourceOwner(originalVersion, lifecycle);
+            oldSocket = new DatagramSocket(null);
+            oldSocket.bind(new InetSocketAddress(loopback, 0));
+            oldLease = runtime.register(fingerprint, oldSocket, originalVersion, oldOwner);
+            assertTrue(store.upsertPeer(peerId, "android", "android-main", "test-lan",
+                    peerIp, peerPort, now, expiresAt, fingerprint,
+                    oldLease.generation, serviceInstanceId));
+            registry.recordVerifiedPeer(peerId, fingerprint,
+                    new InetSocketAddress(loopback, peerPort), now, expiresAt,
+                    oldSocket, oldLease.generation);
+            assertTrue(store.markPeerRouteRegistryAdmitted(peerId, peerIp, peerPort,
+                    now, fingerprint, oldLease.generation, serviceInstanceId));
+
+            final LanPathResourceOwner retiringOldOwner = oldOwner;
+            final LanChatListenerRuntime.Lease retiringOldLease = oldLease;
+            gate.withPathWrite(path.identity(), () -> {
+                assertTrue(retiringOldOwner.revoke());
+                assertTrue(runtime.remove(retiringOldLease));
+            });
+
+            samePathOwner = new LanPathResourceOwner(originalVersion, lifecycle);
+            samePathSocket = new DatagramSocket(null);
+            samePathSocket.bind(new InetSocketAddress(loopback, 0));
+            samePathLease = runtime.register(
+                    fingerprint, samePathSocket, originalVersion, samePathOwner);
+            assertEquals("same-path socket replacement retains Path Generation",
+                    oldLease.generation, samePathLease.generation);
+            publishPrimaryPath(service, path, originalVersion, samePathOwner,
+                    samePathSocket, 73L);
+
+            Method transmit = TrackingService.class.getDeclaredMethod(
+                    "transmitLocalUdpMessage", String.class, String.class);
+            transmit.setAccessible(true);
+            String firstMessageId = "outbox-real-same-path-" + System.nanoTime();
+            String firstBody = "real UDP send after same-path socket replacement";
+            Method getPeerId = TrackingService.class.getDeclaredMethod("getUniqueDeviceId");
+            getPeerId.setAccessible(true);
+            String localPeerId = (String) getPeerId.invoke(service);
+            assertTrue(store.enqueueWithRecipientSnapshot(firstMessageId, localPeerId,
+                    firstBody, now, Collections.emptyMap()));
+
+            transmit.invoke(service, firstBody, firstMessageId);
+
+            byte[] receivedBytes = new byte[2048];
+            DatagramPacket received = new DatagramPacket(receivedBytes, receivedBytes.length);
+            receiver.receive(received);
+            java.lang.reflect.Field secretField =
+                    TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+            JSONObject decoded = LanP2pProtocol.decode(
+                    received.getData(), received.getOffset(), received.getLength(), secret);
+            assertEquals("chat.message", decoded.optString("type"));
+            assertEquals(firstMessageId, decoded.optString("message_id"));
+            assertEquals(firstBody, decoded.optString("body"));
+            assertEquals(peerPort, received.getPort());
+
+            java.util.concurrent.ExecutorService peerExecutor =
+                    (java.util.concurrent.ExecutorService) value(service, "lanChatPeerExecutor");
+            peerExecutor.submit(() -> { }).get(2, TimeUnit.SECONDS);
+            android.database.Cursor firstAttempt = store.getReadableDatabase().rawQuery(
+                    "SELECT attempt_count,last_attempt_endpoint,last_sent_endpoint "
+                            + "FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
+                    new String[]{firstMessageId, peerId});
+            try {
+                assertTrue(firstAttempt.moveToFirst());
+                assertEquals("real sender must charge exactly one target attempt",
+                        1, firstAttempt.getInt(0));
+                assertEquals(peerIp + ":" + peerPort, firstAttempt.getString(1));
+                assertEquals("successful UDP send must persist last_sent_endpoint",
+                        peerIp + ":" + peerPort, firstAttempt.getString(2));
+            } finally {
+                firstAttempt.close();
+            }
+
+            final LanPathResourceOwner retiringSamePathOwner = samePathOwner;
+            final LanChatListenerRuntime.Lease retiringSamePathLease = samePathLease;
+            gate.withPathWrite(path.identity(), () -> {
+                assertTrue(retiringSamePathOwner.revoke());
+                assertTrue(runtime.remove(retiringSamePathLease));
+            });
+            lifecycle.reconcileCompletePlan(Collections.<LanNetworkPath>emptyList());
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion changedVersion = lifecycle.versionFor(path.identity());
+            assertNotNull(changedVersion);
+            assertNotEquals("re-adding the path must create a new Path Generation",
+                    originalVersion.pathGeneration, changedVersion.pathGeneration);
+
+            changedPathOwner = new LanPathResourceOwner(changedVersion, lifecycle);
+            changedPathSocket = new DatagramSocket(null);
+            changedPathSocket.bind(new InetSocketAddress(loopback, 0));
+            changedPathLease = runtime.register(
+                    fingerprint, changedPathSocket, changedVersion, changedPathOwner);
+            publishPrimaryPath(service, path, changedVersion, changedPathOwner,
+                    changedPathSocket, 74L);
+
+            String secondMessageId = "outbox-real-new-path-generation-" + System.nanoTime();
+            String secondBody = "must not send on a new Path Generation";
+            assertTrue(store.enqueueWithRecipientSnapshot(secondMessageId, localPeerId,
+                    secondBody, System.currentTimeMillis(), Collections.emptyMap()));
+            transmit.invoke(service, secondBody, secondMessageId);
+
+            receiver.setSoTimeout(500);
+            try {
+                DatagramPacket unexpected = new DatagramPacket(
+                        new byte[2048], 2048);
+                receiver.receive(unexpected);
+                JSONObject unexpectedPacket = LanP2pProtocol.decode(
+                        unexpected.getData(), unexpected.getOffset(),
+                        unexpected.getLength(), secret);
+                assertNotEquals("old durable route must not authorize a datagram on the new Path Generation",
+                        secondMessageId, unexpectedPacket.optString("message_id"));
+            } catch (java.net.SocketTimeoutException expected) {
+                // No UDP datagram is the expected fail-closed result for the new generation.
+            }
+
+            android.database.Cursor secondAttempt = store.getReadableDatabase().rawQuery(
+                    "SELECT attempt_count FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
+                    new String[]{secondMessageId, peerId});
+            try {
+                assertTrue(secondAttempt.moveToFirst());
+                assertEquals("rejected stale route must not consume the target send budget",
+                        0, secondAttempt.getInt(0));
+            } finally {
+                secondAttempt.close();
+            }
+        } finally {
+            try {
+                if (changedPathOwner != null && changedPathLease != null) {
+                    gateCleanup(service, changedPathOwner, changedPathLease);
+                }
+                if (samePathOwner != null && samePathLease != null) {
+                    gateCleanup(service, samePathOwner, samePathLease);
+                }
+                if (oldOwner != null && oldLease != null) {
+                    gateCleanup(service, oldOwner, oldLease);
+                }
+            } catch (Exception ignored) { }
+            if (receiver != null) receiver.close();
+            if (oldSocket != null) oldSocket.close();
+            if (samePathSocket != null) samePathSocket.close();
+            if (changedPathSocket != null) changedPathSocket.close();
+            controller.destroy();
+        }
+    }
