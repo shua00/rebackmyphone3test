@@ -714,8 +714,6 @@ public class TrackingServicePeerChallengeHandlerTest {
         }
     }
 
-}
-
 
     private static void publishPrimaryPath(TrackingService service, LanNetworkPath path,
             LanPathVersion version, LanPathResourceOwner owner,
@@ -938,3 +936,5 @@ public class TrackingServicePeerChallengeHandlerTest {
             controller.destroy();
         }
     }
+
+}
