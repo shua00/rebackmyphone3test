@@ -958,6 +958,16 @@ public class TrackingServicePeerChallengeHandlerTest {
                     relayProbe.getLength(), java.nio.charset.StandardCharsets.UTF_8));
 
             transmit.invoke(service, firstBody, firstMessageId);
+            System.out.println("OUTBOX_GATE_DIAGNOSTIC messageId=" + firstMessageId
+                    + " sendCalls=" + forwardingSocket.sendCalls
+                    + " serviceDestroyed=" + value(service, "serviceDestroyed")
+                    + " socketCurrent=" + (value(service, "rescueSocketRef") == samePathSocket)
+                    + " socketGeneration=" + value(service, "lanSocketGeneration")
+                    + " targetCount=" + store.loadTargets(firstMessageId).size()
+                    + " targets=" + store.loadTargets(firstMessageId).stream()
+                            .map(target -> target.peerId + ":" + target.status + ":" + target.endpointIp
+                                    + ":" + target.endpointPort)
+                            .collect(java.util.stream.Collectors.toList()));
             assertTrue("Outbox sender must invoke the forwarding DatagramSocket.send seam",
                     forwardingSocket.sendCalls > 0);
             assertNotNull("Outbox sender must reach the real DatagramSocket send seam",
