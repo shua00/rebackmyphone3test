@@ -991,6 +991,11 @@ public class TrackingServicePeerChallengeHandlerTest {
                 firstAttempt.close();
             }
 
+            java.lang.reflect.Field secretField =
+                    TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+
             final LanPathResourceOwner retiringSamePathOwner = samePathOwner;
             final LanChatListenerRuntime.Lease retiringSamePathLease = samePathLease;
             gate.withPathWrite(path.identity(), () -> {
