@@ -787,7 +787,7 @@ public class TrackingServicePeerChallengeHandlerTest {
     }
 
     @Test
-    public void realOutboxSenderIsBlockedAfterAttemptReservationAndRejectsNewPathGeneration()
+    public void realOutboxSenderSendsAfterAttemptReservationAndRejectsNewPathGeneration()
             throws Exception {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
