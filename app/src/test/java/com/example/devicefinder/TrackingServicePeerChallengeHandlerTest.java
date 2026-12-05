@@ -864,7 +864,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             Inet4Address peerAddress = (Inet4Address) InetAddress.getByAddress(peerBytes);
             // Outbox recipient snapshots only retain protocol chat ports. Bind one of those
             // ports so the test exercises the same endpoint shape as a real LAN peer.
-            receiver = new DatagramSocket(new InetSocketAddress(0, 8890));
+            receiver = new DatagramSocket(new InetSocketAddress(8890));
             receiver.setSoTimeout(1500);
             String peerIp = peerAddress.getHostAddress();
             int peerPort = receiver.getLocalPort();
