@@ -143,4 +143,86 @@ public class LanChatDispatchContextTest {
         } finally { unicast.close(); ingressSocket.close(); }
     }
 
+
+    /**
+     * Audit probe: isCurrent() is a snapshot, not a reservation spanning the caller's
+     * subsequent commit. This models the final peer.ack stage after the durable peer row
+     * and registry-admission marker have committed: teardown may revoke the lease after
+     * the check but before the compatibility-cache/waiter side effects.
+     *
+     * A passing test means the TOCTOU window is reproducible; it is not a product pass.
+     */
+    @Test public void challengePostCheckSideEffectCanRaceWithListenerLeaseRevocation()
+            throws Exception {
+        final LanNetworkPath path = path();
+        final LanPathLifecycle lifecycle = new LanPathLifecycle("challenge-race-epoch");
+        final LanPathVersion version = lifecycle.reconcileCompletePlan(
+                Collections.singletonList(path)).current.versionFor(path.identity());
+        final LanPathResourceOwner owner = new LanPathResourceOwner(version, lifecycle);
+        final LanChatPathRegistry registry = new LanChatPathRegistry();
+        final LanChatListenerRuntime runtime = new LanChatListenerRuntime(registry);
+        final LanDispatchGate gate = new LanDispatchGate("challenge-race-epoch");
+        final DatagramSocket socket = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+        final java.util.concurrent.CountDownLatch checked = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch allowPromotion = new java.util.concurrent.CountDownLatch(1);
+        final AtomicBoolean durablePeerWriteCommitted = new AtomicBoolean(false);
+        final AtomicBoolean compatibilityCachePromoted = new AtomicBoolean(false);
+        final AtomicBoolean waiterReleased = new AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            final LanChatListenerRuntime.Lease lease =
+                    runtime.register("challenge-path", socket, version, owner);
+            final LanChatDispatchContext context = LanChatDispatchContext.capture(
+                    runtime, socket, "challenge-path", lease.generation);
+            assertNotNull(context);
+
+            Thread challengeCommit = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        // Represents successful upsertPeer + markPeerRouteRegistryAdmitted.
+                        durablePeerWriteCommitted.set(true);
+                        if (!context.isCurrent()) return;
+                        checked.countDown();
+                        if (!allowPromotion.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                            throw new AssertionError("promotion gate timed out");
+                        }
+                        // Mirrors the production side effects after the final isCurrent check.
+                        compatibilityCachePromoted.set(true);
+                        waiterReleased.set(true);
+                    } catch (Throwable error) {
+                        failure.set(error);
+                    }
+                }
+            }, "challenge-post-check-race");
+            challengeCommit.start();
+
+            assertTrue("challenge must reach its post-commit context check",
+                    checked.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(durablePeerWriteCommitted.get());
+
+            // Model production teardown ordering: Path Write -> owner revoke -> Lease removal.
+            gate.withPathWrite(path.identity(), new Runnable() {
+                @Override public void run() {
+                    assertTrue(owner.revoke());
+                    assertTrue(runtime.remove(lease));
+                }
+            });
+
+            allowPromotion.countDown();
+            challengeCommit.join(2000L);
+            assertFalse("challenge worker must finish", challengeCommit.isAlive());
+            if (failure.get() != null) throw new AssertionError("challenge race probe failed", failure.get());
+
+            assertFalse("the captured context is stale after teardown", context.isCurrent());
+            assertTrue("the snapshot check did not reserve the lease", compatibilityCachePromoted.get());
+            assertTrue("a waiter can be released after revocation in this interleaving", waiterReleased.get());
+            assertTrue("registry route admission must remain absent after Lease removal",
+                    registry.getFreshPeerRouteBindings("peer-a", 1L).isEmpty());
+        } finally {
+            allowPromotion.countDown();
+            socket.close();
+        }
+    }
+
 }
