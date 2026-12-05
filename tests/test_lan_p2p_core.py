@@ -8541,7 +8541,7 @@ class WrappedSocket:
             self.fail_once = False
             raise OSError("injected first recvfrom failure")
         data, addr = self.real.recvfrom(size)
-        if mode in ("generation", "challenge-generation") and data == b"TRIGGER_FAIL":
+        if mode in ("generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and data == b"TRIGGER_FAIL":
             raise OSError("injected generation rollover")
         return data, addr
     def sendto(self, data, addr):
@@ -8572,7 +8572,7 @@ m.socket = type("SocketNamespace", (), {
 })
 
 def controlled_sleep(seconds):
-    if mode in ("send", "generation", "challenge-generation") and not os.path.exists(marker):
+    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
         with open(marker, "w") as f:
             json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
                        "old_fd": created[0].fileno(),
@@ -8585,7 +8585,7 @@ def controlled_sleep(seconds):
             raise RuntimeError("backoff barrier was not released")
         return
     rt.sleep(min(float(seconds), 0.01))
-if mode in ("send", "generation", "challenge-generation"):
+if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation"):
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
@@ -8603,6 +8603,38 @@ if mode in ("race", "generation"):
                 raise RuntimeError("claim barrier was not released")
         return value
     m._claim_chat_message = blocked_claim
+if mode == "fragment-generation":
+    original_store = m.store_incoming_chat_fragment
+    def blocked_fragment_store(*a, **k):
+        value = original_store(*a, **k)
+        packet = a[3] if len(a) > 3 else k.get("packet", {})
+        if (packet.get("message_id") == "fragment-generation-message"
+                and packet.get("fragment_index") == 0):
+            with open(marker + ".fragment-stored", "w") as f:
+                f.write("durable")
+            deadline = rt.time() + 15
+            while not os.path.exists(release + ".fragment") and rt.time() < deadline:
+                rt.sleep(0.01)
+            if not os.path.exists(release + ".fragment"):
+                raise RuntimeError("fragment store barrier was not released")
+        return value
+    m.store_incoming_chat_fragment = blocked_fragment_store
+
+if mode == "fragment-claim-generation":
+    original_fragment_claim = m._claim_chat_message
+    def blocked_fragment_claim(*a, **k):
+        value = original_fragment_claim(*a, **k)
+        if len(a) > 1 and a[1] == "fragment-final-ack-message":
+            with open(marker + ".claim", "w") as f:
+                f.write("durable")
+            deadline = rt.time() + 15
+            while not os.path.exists(release + ".claim") and rt.time() < deadline:
+                rt.sleep(0.01)
+            if not os.path.exists(release + ".claim"):
+                raise RuntimeError("fragment claim barrier was not released")
+        return value
+    m._claim_chat_message = blocked_fragment_claim
+
 if mode == "generation":
     original_submit = m._V2_PACKET_DISPATCHER.submit
     def tracked_submit(envelope, sock, addr):
@@ -8689,7 +8721,7 @@ if getattr(m, "UDP_LISTENER_SOCKET", None) is None:
 with open(rebound + ".initial", "w") as f: f.write("bound")
 
 while True:
-    if mode in ("send", "generation", "challenge-generation") and os.path.exists(marker) and len(created) >= 2:
+    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and os.path.exists(marker) and len(created) >= 2:
         if m.UDP_LISTENER_SOCKET is created[-1] and created[0].closed and not os.path.exists(rebound):
             with open(rebound, "w") as f:
                 json.dump({"old_closed": created[0].closed,
@@ -9150,6 +9182,205 @@ while True:rt.sleep(1)
                 finally:
                     if peer:
                         peer.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.communicate(timeout=5)
+
+
+    def test_p0_fragment_durable_store_survives_listener_rebind_but_old_fragment_ack_is_rejected(self):
+        import shutil
+        import socket
+        from lan_p2p_core import (
+            decode_packet, encode_packet, fragment_chat_message,
+            load_incoming_chat_fragments,
+        )
+
+        repo_root = Path(__file__).resolve().parents[1]
+        child_code = self._listener_child_code()
+        for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
+            with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
+                service = os.path.join(td, filename)
+                shutil.copyfile(repo_root / filename, service)
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+                db = os.path.join(td, "service.sqlite3")
+                marker, release = os.path.join(td, "backoff"), os.path.join(td, "release")
+                rebound = os.path.join(td, "rebound")
+                request, result = os.path.join(td, "request"), os.path.join(td, "result")
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child_code, service, kind, str(port), db,
+                     "fragment-generation", marker, release, os.path.join(td, "trigger"),
+                     rebound, request, result],
+                    cwd=td, env=self._env(repo_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                sender_a = sender_b = trigger = None
+                try:
+                    self._wait_file(rebound + ".initial", proc)
+                    sender_a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    sender_a.bind(("127.0.0.1", 8887))
+                    sender_b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    sender_b.bind(("127.0.0.1", 8888))
+                    trigger = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+                    fragments = fragment_chat_message(
+                        "fragment-generation-message", "local-" + kind,
+                        "F" * 420, 123456789)
+                    self.assertEqual(2, len(fragments))
+                    for packet in fragments:
+                        packet.update({
+                            "sender_peer_id": "fragment-peer",
+                            "sender_peer_type": "python",
+                            "service_id": "fragment-peer",
+                        })
+
+                    sender_a.sendto(encode_packet(fragments[0], "p0-audit-secret"),
+                                    ("127.0.0.1", port))
+                    self._wait_file(marker + ".fragment-stored", proc)
+
+                    trigger.sendto(b"TRIGGER_FAIL", ("127.0.0.1", port))
+                    self._wait_file(marker, proc)
+                    open(release, "w").close()
+                    self._wait_file(rebound, proc, timeout=20)
+
+                    # The second Listener receives the tail fragment and can finish
+                    # the durable message using the first generation's stored fragment.
+                    sender_b.sendto(encode_packet(fragments[1], "p0-audit-secret"),
+                                    ("127.0.0.1", port))
+                    sender_b.settimeout(5)
+                    received = []
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not any(p.get("type") == "chat.ack" for p in received):
+                        try:
+                            raw, _ = sender_b.recvfrom(1200)
+                            received.append(decode_packet(raw, "p0-audit-secret"))
+                        except socket.timeout:
+                            break
+                    self.assertTrue(any(p.get("type") == "chat.fragment.ack"
+                                        and p.get("fragment_index") == 1 for p in received),
+                                    "current Listener did not ACK the tail fragment")
+                    self.assertTrue(any(p.get("type") == "chat.ack" for p in received),
+                                    "current Listener did not complete the reassembled message")
+
+                    rows = load_incoming_chat_fragments(db, scope, "fragment-peer",
+                                                        "fragment-generation-message")
+                    self.assertEqual(2, len(rows), "durable fragments did not survive Listener rebind")
+                    with sqlite3.connect(db) as conn:
+                        claimed = conn.execute(
+                            "SELECT COUNT(*) FROM received_chat_messages WHERE receiver_scope=? AND message_id=?",
+                            (scope, "fragment-generation-message")).fetchone()[0]
+                    self.assertEqual(1, claimed, "reassembled message was not durably claimed exactly once")
+
+                    # Releasing the old worker makes it attempt its Fragment ACK on
+                    # the retired Socket. That send must fail; durable work is not undone.
+                    open(release + ".fragment", "w").close()
+                    deadline = time.time() + 5
+                    old_send_attempts = 0
+                    while time.time() < deadline:
+                        try:
+                            with open(result + ".closed-send", encoding="utf-8") as stream:
+                                old_send_attempts = int(stream.read() or "0")
+                        except (OSError, ValueError):
+                            pass
+                        if old_send_attempts >= 1:
+                            break
+                        time.sleep(0.02)
+                    self.assertGreaterEqual(old_send_attempts, 1,
+                        "old Fragment worker did not attempt ACK through its retired Socket")
+                    peer_row = self._peer_row(db, scope, "fragment-peer")
+                    self.assertIsNotNone(peer_row)
+                    self.assertEqual(8888, peer_row[1],
+                        "stale fragment worker unexpectedly overwrote the current endpoint")
+                finally:
+                    for sock in (sender_a, sender_b, trigger):
+                        if sock:
+                            sock.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.communicate(timeout=5)
+
+    def test_p0_fragment_completed_claim_can_drain_but_final_ack_uses_retired_socket(self):
+        import shutil
+        import socket
+        from lan_p2p_core import decode_packet, encode_packet, fragment_chat_message
+
+        repo_root = Path(__file__).resolve().parents[1]
+        child_code = self._listener_child_code()
+        for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
+            with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
+                service = os.path.join(td, filename)
+                shutil.copyfile(repo_root / filename, service)
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+                db = os.path.join(td, "service.sqlite3")
+                marker, release = os.path.join(td, "backoff"), os.path.join(td, "release")
+                rebound = os.path.join(td, "rebound")
+                request, result = os.path.join(td, "request"), os.path.join(td, "result")
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child_code, service, kind, str(port), db,
+                     "fragment-claim-generation", marker, release, os.path.join(td, "trigger"),
+                     rebound, request, result],
+                    cwd=td, env=self._env(repo_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                sender = trigger = None
+                try:
+                    self._wait_file(rebound + ".initial", proc)
+                    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    sender.bind(("127.0.0.1", 8887))
+                    trigger = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    fragment = fragment_chat_message(
+                        "fragment-final-ack-message", "local-" + kind,
+                        "single-fragment-body", 123456789)[0]
+                    fragment.update({
+                        "sender_peer_id": "fragment-final-peer",
+                        "sender_peer_type": "python",
+                        "service_id": "fragment-final-peer",
+                    })
+                    sender.sendto(encode_packet(fragment, "p0-audit-secret"),
+                                  ("127.0.0.1", port))
+                    sender.settimeout(5)
+                    raw, _ = sender.recvfrom(1200)
+                    fragment_ack = decode_packet(raw, "p0-audit-secret")
+                    self.assertEqual("chat.fragment.ack", fragment_ack["type"])
+                    self._wait_file(marker + ".claim", proc)
+
+                    # The complete logical message has committed before Listener retirement.
+                    with sqlite3.connect(db) as conn:
+                        claimed = conn.execute(
+                            "SELECT COUNT(*) FROM received_chat_messages WHERE receiver_scope=? AND message_id=?",
+                            (scope, "fragment-final-ack-message")).fetchone()[0]
+                    self.assertEqual(1, claimed)
+
+                    trigger.sendto(b"TRIGGER_FAIL", ("127.0.0.1", port))
+                    self._wait_file(marker, proc)
+                    open(release, "w").close()
+                    self._wait_file(rebound, proc, timeout=20)
+                    open(release + ".claim", "w").close()
+
+                    deadline = time.time() + 5
+                    old_send_attempts = 0
+                    while time.time() < deadline:
+                        try:
+                            with open(result + ".closed-send", encoding="utf-8") as stream:
+                                old_send_attempts = int(stream.read() or "0")
+                        except (OSError, ValueError):
+                            pass
+                        if old_send_attempts >= 1:
+                            break
+                        time.sleep(0.02)
+                    self.assertGreaterEqual(old_send_attempts, 1,
+                        "drained fragment task did not attempt final ACK through retired Socket")
+                    peer_row = self._peer_row(db, scope, "fragment-final-peer")
+                    self.assertIsNotNone(peer_row)
+                    self.assertEqual(8887, peer_row[1],
+                        "durable fragment task did not finish its Peer observation before stale ACK attempt")
+                finally:
+                    for sock in (sender, trigger):
+                        if sock:
+                            sock.close()
                     if proc.poll() is None:
                         proc.terminate()
                     proc.communicate(timeout=5)
