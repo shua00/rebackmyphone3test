@@ -8541,7 +8541,7 @@ class WrappedSocket:
             self.fail_once = False
             raise OSError("injected first recvfrom failure")
         data, addr = self.real.recvfrom(size)
-        if mode == "generation" and data == b"TRIGGER_FAIL":
+        if mode in ("generation", "challenge-generation") and data == b"TRIGGER_FAIL":
             raise OSError("injected generation rollover")
         return data, addr
     def sendto(self, data, addr):
@@ -8572,7 +8572,7 @@ m.socket = type("SocketNamespace", (), {
 })
 
 def controlled_sleep(seconds):
-    if mode in ("send", "generation") and not os.path.exists(marker):
+    if mode in ("send", "generation", "challenge-generation") and not os.path.exists(marker):
         with open(marker, "w") as f:
             json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
                        "old_fd": created[0].fileno(),
@@ -8585,7 +8585,7 @@ def controlled_sleep(seconds):
             raise RuntimeError("backoff barrier was not released")
         return
     rt.sleep(min(float(seconds), 0.01))
-if mode in ("send", "generation"):
+if mode in ("send", "generation", "challenge-generation"):
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
@@ -8689,7 +8689,7 @@ if getattr(m, "UDP_LISTENER_SOCKET", None) is None:
 with open(rebound + ".initial", "w") as f: f.write("bound")
 
 while True:
-    if mode in ("send", "generation") and os.path.exists(marker) and len(created) >= 2:
+    if mode in ("send", "generation", "challenge-generation") and os.path.exists(marker) and len(created) >= 2:
         if m.UDP_LISTENER_SOCKET is created[-1] and created[0].closed and not os.path.exists(rebound):
             with open(rebound, "w") as f:
                 json.dump({"old_closed": created[0].closed,
@@ -9073,6 +9073,83 @@ while True:rt.sleep(1)
                         a.close()
                     if b:
                         b.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.communicate(timeout=5)
+
+
+    def test_p0_1c_old_listener_challenge_can_activate_route_after_rebind_all_services(self):
+        import shutil
+        import socket
+        from lan_p2p_core import encode_packet, remember_peer_challenge
+
+        repo_root = Path(__file__).resolve().parents[1]
+        child_code = self._listener_child_code()
+        for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
+            with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
+                service = os.path.join(td, filename)
+                shutil.copyfile(repo_root / filename, service)
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+
+                db = os.path.join(td, "service.sqlite3")
+                marker = os.path.join(td, "backoff")
+                release = os.path.join(td, "release")
+                trigger = os.path.join(td, "trigger")
+                rebound = os.path.join(td, "rebound")
+                request = os.path.join(td, "request")
+                result = os.path.join(td, "result")
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child_code, service, kind, str(port), db,
+                     "challenge-generation", marker, release, trigger,
+                     rebound, request, result],
+                    cwd=td, env=self._env(repo_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                peer = None
+                try:
+                    self._wait_file(rebound + ".initial", proc)
+                    peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    peer.bind(("127.0.0.1", 8888))
+
+                    # This nonce represents a challenge emitted by Listener generation 1.
+                    old_nonce = "p0-1c-old-listener-" + kind
+                    self.assertTrue(remember_peer_challenge(
+                        db, scope, old_nonce, "challenge-peer",
+                        "127.0.0.1", 8888, ttl_seconds=20))
+
+                    # Force generation 1 to fail, retire its socket, and bind generation 2.
+                    peer.sendto(b"TRIGGER_FAIL", ("127.0.0.1", port))
+                    self._wait_file(marker, proc)
+                    open(release, "w").close()
+                    self._wait_file(rebound, proc, timeout=20)
+
+                    # Deliver the old nonce response to the new Listener socket.
+                    old_challenge_ack = encode_packet({
+                        "type": "peer.ack",
+                        "sender_peer_id": "challenge-peer",
+                        "sender_peer_type": "python",
+                        "service_id": "challenge-peer",
+                        "reply_nonce": old_nonce,
+                        "listen_port": 8888,
+                    }, "p0-audit-secret")
+                    peer.sendto(old_challenge_ack, ("127.0.0.1", port))
+
+                    deadline = time.time() + 8
+                    row = None
+                    while time.time() < deadline:
+                        row = self._peer_row(db, scope, "challenge-peer")
+                        if row and row[1] == 8888 and row[2] == "active":
+                            break
+                        time.sleep(0.02)
+                    self.assertIsNotNone(row, "old challenge did not produce a peer row")
+                    self.assertEqual(row[1], 8888)
+                    self.assertEqual(row[2], "active",
+                        "expected the current Listener to accept the still-live old-generation nonce")
+                finally:
+                    if peer:
+                        peer.close()
                     if proc.poll() is None:
                         proc.terminate()
                     proc.communicate(timeout=5)
