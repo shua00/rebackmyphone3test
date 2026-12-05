@@ -232,4 +232,177 @@ public class TrackingServicePeerChallengeHandlerTest {
             controller.destroy();
         }
     }
+
+    @Test
+    public void queuedPeerAckIsRejectedBeforeStoreWhenListenerLeaseWasRevoked()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        DatagramSocket socket = null;
+        LanPathResourceOwner owner = null;
+        LanChatListenerRuntime.Lease lease = null;
+        String nonce = "queued-peer-ack-stale-" + System.nanoTime();
+        CountDownLatch challengeLatch = new CountDownLatch(1);
+        CountDownLatch blockerEntered = new CountDownLatch(1);
+        CountDownLatch releaseBlocker = new CountDownLatch(1);
+        try {
+            Thread startup = (Thread) value(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanPathLifecycle lifecycle =
+                    (LanPathLifecycle) value(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+            LanChatPathRegistry registry =
+                    (LanChatPathRegistry) value(service, "lanChatPathRegistry");
+            LanDispatchGate gate = (LanDispatchGate) value(service, "lanDispatchGate");
+            LanChatStore store = (LanChatStore) value(service, "lanChatStore");
+            assertNotNull(store);
+            store.getWritableDatabase();
+
+            LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
+                    "peer-ack-queued-stale-test",
+                    (Inet4Address) InetAddress.getByName("192.168.51.2"),
+                    24,
+                    (Inet4Address) InetAddress.getByName("192.168.51.255"));
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion version = lifecycle.versionFor(path.identity());
+            assertNotNull(version);
+            owner = new LanPathResourceOwner(version, lifecycle);
+
+            socket = new DatagramSocket(null);
+            socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            String fingerprint = path.diagnosticFingerprint();
+            lease = runtime.register(fingerprint, socket, version, owner);
+            LanChatDispatchContext context = LanChatDispatchContext.capture(
+                    runtime, socket, fingerprint, lease.generation);
+            assertNotNull(context);
+
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, CountDownLatch> pending =
+                    (ConcurrentHashMap<String, CountDownLatch>) value(
+                            service, "pendingPeerChallenges");
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, Object> pendingIngress =
+                    (ConcurrentHashMap<String, Object>) value(
+                            service, "pendingPeerChallengeIngress");
+            pending.put(nonce, challengeLatch);
+            Class<?> ingressType = Class.forName(
+                    "com.example.devicefinder.TrackingService$PendingPeerChallengeIngress");
+            Constructor<?> ingressConstructor =
+                    ingressType.getDeclaredConstructor(LanChatDispatchContext.class);
+            ingressConstructor.setAccessible(true);
+            pendingIngress.put(nonce, ingressConstructor.newInstance(context));
+
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, Long> routeVersions =
+                    (ConcurrentHashMap<String, Long>) value(
+                            service, "verifiedChatPeerRouteVersions");
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, InetSocketAddress> compatibilityRoutes =
+                    (ConcurrentHashMap<String, InetSocketAddress>) value(
+                            service, "verifiedChatPeers");
+
+            String senderPeerId = "queued-peer-ack-stale-sender";
+            String peerIp = "192.168.51.30";
+            int peerPort = 8888;
+            String serviceInstanceId = (String) value(service, "serviceInstanceId");
+            Field secretField = TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+            JSONObject ack = LanP2pProtocol.create(
+                    "peer.ack", senderPeerId, "android", "android-main");
+            ack.put("reply_nonce", nonce);
+            ack.put("listen_port", peerPort);
+            ack.put("network_scope", "test-lan");
+            byte[] encoded = LanP2pProtocol.encode(ack, secret);
+            DatagramPacket packet = new DatagramPacket(encoded, encoded.length,
+                    InetAddress.getByName(peerIp), peerPort);
+
+            java.util.concurrent.ExecutorService control =
+                    (java.util.concurrent.ExecutorService) value(
+                            service, "lanChatControlExecutor");
+            control.execute(() -> {
+                blockerEntered.countDown();
+                try {
+                    releaseBlocker.await(5L, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue("control executor blocker must start",
+                    blockerEntered.await(3L, TimeUnit.SECONDS));
+
+            service.handleSecondaryLanRealtimePacket(
+                    socket, packet, SystemClock.elapsedRealtime(), context);
+
+            final LanPathResourceOwner admittedOwner = owner;
+            final LanChatListenerRuntime.Lease admittedLease = lease;
+            gate.withPathWrite(path.identity(), () -> {
+                assertTrue(admittedOwner.revoke());
+                assertTrue(runtime.remove(admittedLease));
+            });
+            assertFalse("ingress context must be stale before queued handler starts",
+                    context.isCurrent());
+
+            releaseBlocker.countDown();
+            CountDownLatch controlBarrier = new CountDownLatch(1);
+            control.execute(controlBarrier::countDown);
+            assertTrue("queued peer.ack must finish before the executor barrier",
+                    controlBarrier.await(5L, TimeUnit.SECONDS));
+
+            android.database.Cursor cursor = store.getReadableDatabase().rawQuery(
+                    "SELECT COUNT(*) FROM lan_peers WHERE peer_id=?",
+                    new String[]{senderPeerId});
+            try {
+                assertTrue(cursor.moveToFirst());
+                assertEquals("pre-store Context gate must prevent the durable Peer row",
+                        0, cursor.getInt(0));
+            } finally {
+                cursor.close();
+            }
+            assertTrue("stale queued challenge must not enter the Registry",
+                    registry.getFreshPeerRouteBindings(
+                            senderPeerId, SystemClock.elapsedRealtime()).isEmpty());
+            assertFalse("stale queued challenge must not promote compatibility route",
+                    compatibilityRoutes.containsKey(senderPeerId));
+            assertFalse("stale queued challenge must not allocate a route version",
+                    routeVersions.containsKey(senderPeerId));
+            assertEquals("stale queued challenge must not complete its latch",
+                    1L, challengeLatch.getCount());
+            assertFalse("stale queued challenge must not receive admission marker",
+                    store.hasFreshVerifiedPeerRoute(senderPeerId, peerIp, peerPort,
+                            System.currentTimeMillis(), fingerprint, lease.generation,
+                            serviceInstanceId));
+        } finally {
+            releaseBlocker.countDown();
+            final LanPathResourceOwner cleanupOwner = owner;
+            final LanChatListenerRuntime.Lease cleanupLease = lease;
+            if (cleanupOwner != null && cleanupLease != null) {
+                try {
+                    LanDispatchGate cleanupGate =
+                            (LanDispatchGate) value(service, "lanDispatchGate");
+                    LanChatListenerRuntime cleanupRuntime =
+                            (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+                    cleanupGate.withPathWrite(cleanupLease.pathVersion.pathIdentity, () -> {
+                        cleanupOwner.revoke();
+                        cleanupRuntime.remove(cleanupLease);
+                    });
+                } catch (Exception ignored) { }
+            }
+            if (socket != null) socket.close();
+            try {
+                Method clear = TrackingService.class.getDeclaredMethod(
+                        "clearPendingPeerChallenge", String.class);
+                clear.setAccessible(true);
+                clear.invoke(service, nonce);
+            } catch (Exception ignored) { }
+            controller.destroy();
+        }
+    }
+
 }
