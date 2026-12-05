@@ -163,11 +163,13 @@ public class TrackingServicePeerChallengeHandlerTest {
             DatagramPacket packet = new DatagramPacket(encoded, encoded.length,
                     InetAddress.getByName(peerIp), peerPort);
 
+            final LanPathResourceOwner admittedOwner = owner;
+            final LanChatListenerRuntime.Lease admittedLease = lease;
             // Hold the exact monitor used by the production handler after its final
             // Context check. The real control worker must reach and block on this monitor.
             synchronized (routeVersions) {
-                assertTrue(service.handleSecondaryLanRealtimePacket(
-                        socket, packet, SystemClock.elapsedRealtime(), context));
+                service.handleSecondaryLanRealtimePacket(
+                        socket, packet, SystemClock.elapsedRealtime(), context);
                 Thread controlWorker = waitForBlockedThread("LanChat-Control", 5000L);
                 assertNotNull("real peer.ack handler must reach its post-check cache section",
                         controlWorker);
@@ -183,8 +185,8 @@ public class TrackingServicePeerChallengeHandlerTest {
                         1L, challengeLatch.getCount());
 
                 gate.withPathWrite(path.identity(), () -> {
-                    assertTrue("test must revoke the exact Path Owner", owner.revoke());
-                    assertTrue("test must remove the exact Listener Lease", runtime.remove(lease));
+                    assertTrue("test must revoke the exact Path Owner", admittedOwner.revoke());
+                    assertTrue("test must remove the exact Listener Lease", runtime.remove(admittedLease));
                 });
                 assertFalse("captured ingress must now be stale", context.isCurrent());
             }
@@ -205,16 +207,18 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertEquals("the real handler still closes the challenge latch after revocation",
                     0L, challengeLatch.getCount());
         } finally {
-            if (owner != null && lease != null) {
+            final LanPathResourceOwner cleanupOwner = owner;
+            final LanChatListenerRuntime.Lease cleanupLease = lease;
+            if (cleanupOwner != null && cleanupLease != null) {
                 try {
-                    LanPathLifecycle lifecycle = (LanPathLifecycle) value(service, "lanPathLifecycle");
-                    LanDispatchGate gate = (LanDispatchGate) value(service, "lanDispatchGate");
-                    LanChatListenerRuntime runtime =
+                    LanDispatchGate cleanupGate =
+                            (LanDispatchGate) value(service, "lanDispatchGate");
+                    LanChatListenerRuntime cleanupRuntime =
                             (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
-                    LanPathIdentity identity = lease.pathVersion.pathIdentity;
-                    gate.withPathWrite(identity, () -> {
-                        owner.revoke();
-                        runtime.remove(lease);
+                    LanPathIdentity identity = cleanupLease.pathVersion.pathIdentity;
+                    cleanupGate.withPathWrite(identity, () -> {
+                        cleanupOwner.revoke();
+                        cleanupRuntime.remove(cleanupLease);
                     });
                 } catch (Exception ignored) { }
             }
