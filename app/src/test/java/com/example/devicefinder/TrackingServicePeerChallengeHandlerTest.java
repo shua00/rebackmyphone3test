@@ -857,6 +857,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             oldSocket = new DatagramSocket(null);
             oldSocket.bind(new InetSocketAddress(localAddress, 0));
             oldLease = runtime.register(fingerprint, oldSocket, originalVersion, oldOwner);
+            registry.registerListener(fingerprint, oldSocket, originalVersion, oldOwner);
             assertTrue(store.upsertPeer(peerId, "android", "android-main", "test-lan",
                     peerIp, peerPort, now, expiresAt, fingerprint,
                     oldLease.generation, serviceInstanceId));
@@ -877,6 +878,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             samePathSocket = new ForwardingDatagramSocket(localAddress, loopback, peerPort);
             samePathLease = runtime.register(
                     fingerprint, samePathSocket, originalVersion, samePathOwner);
+            registry.registerListener(fingerprint, samePathSocket, originalVersion, samePathOwner);
             assertEquals("same-path socket replacement retains Path Generation",
                     oldLease.generation, samePathLease.generation);
             publishPrimaryPath(service, path, originalVersion, samePathOwner,
@@ -895,17 +897,26 @@ public class TrackingServicePeerChallengeHandlerTest {
 
             transmit.invoke(service, firstBody, firstMessageId);
 
-            byte[] receivedBytes = new byte[2048];
-            DatagramPacket received = new DatagramPacket(receivedBytes, receivedBytes.length);
-            receiver.receive(received);
             java.lang.reflect.Field secretField =
                     TrackingService.class.getDeclaredField("RESCUE_SECRET");
             secretField.setAccessible(true);
             String secret = (String) secretField.get(null);
-            JSONObject decoded = LanP2pProtocol.decode(
-                    received.getData(), received.getOffset(), received.getLength(), secret);
-            assertEquals("chat.message", decoded.optString("type"));
-            assertEquals(firstMessageId, decoded.optString("message_id"));
+            JSONObject decoded = null;
+            DatagramPacket received = null;
+            long receiveDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500L);
+            while (System.nanoTime() < receiveDeadline) {
+                byte[] receivedBytes = new byte[2048];
+                received = new DatagramPacket(receivedBytes, receivedBytes.length);
+                receiver.receive(received);
+                JSONObject candidate = LanP2pProtocol.decode(
+                        received.getData(), received.getOffset(), received.getLength(), secret);
+                if ("chat.message".equals(candidate.optString("type"))
+                        && firstMessageId.equals(candidate.optString("message_id"))) {
+                    decoded = candidate;
+                    break;
+                }
+            }
+            assertNotNull("real Outbox sender must emit the matching chat.message datagram", decoded);
             assertEquals(firstBody, decoded.optString("body"));
             assertEquals(peerPort, received.getPort());
             assertEquals("production dispatch must retain the authenticated peer endpoint",
@@ -948,6 +959,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             changedPathSocket.bind(new InetSocketAddress(localAddress, 0));
             changedPathLease = runtime.register(
                     fingerprint, changedPathSocket, changedVersion, changedPathOwner);
+            registry.registerListener(fingerprint, changedPathSocket, changedVersion, changedPathOwner);
             publishPrimaryPath(service, path, changedVersion, changedPathOwner,
                     changedPathSocket, 74L);
 
