@@ -572,4 +572,146 @@ public class TrackingServicePeerChallengeHandlerTest {
         });
     }
 
+
+    @Test
+    public void pathGenerationChangeRejectsPreviouslyAdmittedDurableRoute()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        DatagramSocket oldSocket = null;
+        DatagramSocket newSocket = null;
+        LanPathResourceOwner oldOwner = null;
+        LanPathResourceOwner newOwner = null;
+        LanChatListenerRuntime.Lease oldLease = null;
+        LanChatListenerRuntime.Lease newLease = null;
+        try {
+            Thread startup = (Thread) value(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanPathLifecycle lifecycle =
+                    (LanPathLifecycle) value(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+            LanChatPathRegistry registry =
+                    (LanChatPathRegistry) value(service, "lanChatPathRegistry");
+            LanDispatchGate gate = (LanDispatchGate) value(service, "lanDispatchGate");
+            LanChatStore store = (LanChatStore) value(service, "lanChatStore");
+            assertNotNull(store);
+            store.getWritableDatabase();
+
+            LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
+                    "path-generation-change-route-test",
+                    (Inet4Address) InetAddress.getByName("192.168.53.2"),
+                    24,
+                    (Inet4Address) InetAddress.getByName("192.168.53.255"));
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion oldVersion = lifecycle.versionFor(path.identity());
+            assertNotNull(oldVersion);
+            String fingerprint = path.diagnosticFingerprint();
+            String serviceInstanceId = (String) value(service, "serviceInstanceId");
+            String peerId = "path-generation-change-peer";
+            String peerIp = "192.168.53.30";
+            int peerPort = 8888;
+            long now = System.currentTimeMillis();
+            long expiresAt = now + 120_000L;
+
+            oldOwner = new LanPathResourceOwner(oldVersion, lifecycle);
+            oldSocket = new DatagramSocket(null);
+            oldSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            oldLease = runtime.register(fingerprint, oldSocket, oldVersion, oldOwner);
+            assertTrue(store.upsertPeer(peerId, "android", "android-main", "test-lan",
+                    peerIp, peerPort, now, expiresAt, fingerprint,
+                    oldLease.generation, serviceInstanceId));
+            registry.recordVerifiedPeer(peerId, fingerprint,
+                    new InetSocketAddress(InetAddress.getByName(peerIp), peerPort),
+                    now, expiresAt, oldSocket, oldLease.generation);
+            assertTrue(store.markPeerRouteRegistryAdmitted(peerId, peerIp, peerPort,
+                    now, fingerprint, oldLease.generation, serviceInstanceId));
+
+            String messageId = "path-generation-change-outbox-" + System.nanoTime();
+            Method getPeerId = TrackingService.class.getDeclaredMethod("getUniqueDeviceId");
+            getPeerId.setAccessible(true);
+            String localPeerId = (String) getPeerId.invoke(service);
+            assertTrue(store.enqueueWithRecipientSnapshot(messageId, localPeerId,
+                    "path generation change test", now, Collections.emptyMap()));
+
+            final LanPathResourceOwner retiringOwner = oldOwner;
+            final LanChatListenerRuntime.Lease retiringLease = oldLease;
+            gate.withPathWrite(path.identity(), () -> {
+                assertTrue(retiringOwner.revoke());
+                assertTrue(runtime.remove(retiringLease));
+            });
+
+            lifecycle.reconcileCompletePlan(Collections.<LanNetworkPath>emptyList());
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion newVersion = lifecycle.versionFor(path.identity());
+            assertNotNull(newVersion);
+            assertNotEquals("re-added Path Identity must receive a new Path Generation",
+                    oldVersion.pathGeneration, newVersion.pathGeneration);
+
+            newOwner = new LanPathResourceOwner(newVersion, lifecycle);
+            newSocket = new DatagramSocket(null);
+            newSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            newLease = runtime.register(fingerprint, newSocket, newVersion, newOwner);
+
+            LanTransferPathSet pathSet = LanTransferPathSet.select(
+                    Collections.<LanNetworkPath>emptyList(),
+                    Collections.singletonList(path),
+                    Collections.<String>emptySet());
+            field(service, "lanChatListenerPathPlan").set(
+                    service, LanChatListenerPathPlan.from(pathSet));
+            field(service, "rescueSocketPathFingerprint").set(service, fingerprint);
+            field(service, "rescueSocketRef").set(service, newSocket);
+            java.util.concurrent.atomic.AtomicLong socketGeneration =
+                    (java.util.concurrent.atomic.AtomicLong) value(service, "lanSocketGeneration");
+            long currentSocketGeneration = 74L;
+            socketGeneration.set(currentSocketGeneration);
+
+            Method targetGate = TrackingService.class.getDeclaredMethod(
+                    "isCurrentLanChatTargetBinding",
+                    LanChatPathRegistry.RouteBinding.class,
+                    DatagramSocket.class, long.class, String.class, InetSocketAddress.class);
+            targetGate.setAccessible(true);
+            boolean eligible = (Boolean) targetGate.invoke(service, null, newSocket,
+                    currentSocketGeneration, peerId,
+                    new InetSocketAddress(InetAddress.getByName(peerIp), peerPort));
+            assertFalse("new Path Generation must reject the old durable route admission",
+                    eligible);
+            assertFalse("the old admission tuple must no longer be fresh",
+                    store.hasFreshVerifiedPeerRoute(peerId, peerIp, peerPort,
+                            System.currentTimeMillis(), fingerprint,
+                            newVersion.pathGeneration, serviceInstanceId));
+
+            android.database.Cursor attempts = store.getReadableDatabase().rawQuery(
+                    "SELECT attempt_count FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
+                    new String[]{messageId, peerId});
+            try {
+                assertTrue(attempts.moveToFirst());
+                assertEquals("rejected route must not consume the target attempt budget",
+                        0, attempts.getInt(0));
+            } finally {
+                attempts.close();
+            }
+        } finally {
+            final LanPathResourceOwner cleanupNewOwner = newOwner;
+            final LanChatListenerRuntime.Lease cleanupNewLease = newLease;
+            final LanPathResourceOwner cleanupOldOwner = oldOwner;
+            final LanChatListenerRuntime.Lease cleanupOldLease = oldLease;
+            try {
+                if (cleanupNewOwner != null && cleanupNewLease != null) {
+                    gateCleanup(service, cleanupNewOwner, cleanupNewLease);
+                } else if (cleanupOldOwner != null && cleanupOldLease != null) {
+                    gateCleanup(service, cleanupOldOwner, cleanupOldLease);
+                }
+            } catch (Exception ignored) { }
+            if (oldSocket != null) oldSocket.close();
+            if (newSocket != null) newSocket.close();
+            controller.destroy();
+        }
+    }
+
 }
