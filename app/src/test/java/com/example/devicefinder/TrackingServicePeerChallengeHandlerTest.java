@@ -862,9 +862,9 @@ public class TrackingServicePeerChallengeHandlerTest {
                     (byte) (peerValue >>> 8), (byte) peerValue
             };
             Inet4Address peerAddress = (Inet4Address) InetAddress.getByAddress(peerBytes);
-            // Bind wildcard so the forwarded datagram addressed to the selected LAN IP
-            // is received independently of the runner interface's local-address binding rules.
-            receiver = new DatagramSocket(new InetSocketAddress(0));
+            // Outbox recipient snapshots only retain protocol chat ports. Bind one of those
+            // ports so the test exercises the same endpoint shape as a real LAN peer.
+            receiver = new DatagramSocket(new InetSocketAddress(0, 8890));
             receiver.setSoTimeout(1500);
             String peerIp = peerAddress.getHostAddress();
             int peerPort = receiver.getLocalPort();
