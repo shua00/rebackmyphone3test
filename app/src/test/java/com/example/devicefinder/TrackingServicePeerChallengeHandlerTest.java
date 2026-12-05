@@ -957,6 +957,11 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertEquals("relay probe", new String(relayProbe.getData(), relayProbe.getOffset(),
                     relayProbe.getLength(), java.nio.charset.StandardCharsets.UTF_8));
 
+            java.lang.reflect.Field secretField =
+                    TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+
             transmit.invoke(service, firstBody, firstMessageId);
             System.out.println("OUTBOX_GATE_DIAGNOSTIC messageId=" + firstMessageId
                     + " sendCalls=" + forwardingSocket.sendCalls
@@ -973,10 +978,19 @@ public class TrackingServicePeerChallengeHandlerTest {
                     1, reservedTarget.attemptCount);
             assertEquals("attempt reservation is represented by the sent state",
                     "sent", reservedTarget.status);
-            assertTrue("current production ACK gate incorrectly treats reserved sent state as ACKed",
+            assertFalse("reserved send state is not a final ACK",
                     store.isTargetAcked(firstMessageId, peerId));
-            assertEquals("the current production sender must reproduce the status-gate block",
-                    0, forwardingSocket.sendCalls);
+            assertEquals("real Outbox sender must invoke the leased UDP socket exactly once",
+                    1, forwardingSocket.sendCalls);
+
+            DatagramPacket firstDatagram = new DatagramPacket(new byte[2048], 2048);
+            receiver.receive(firstDatagram);
+            JSONObject firstPacket = LanP2pProtocol.decode(firstDatagram.getData(),
+                    firstDatagram.getOffset(), firstDatagram.getLength(), secret);
+            assertEquals("chat.message", firstPacket.optString("type"));
+            assertEquals(firstMessageId, firstPacket.optString("message_id"));
+            assertEquals(firstBody, firstPacket.optString("body"));
+
             android.database.Cursor firstAttempt = store.getReadableDatabase().rawQuery(
                     "SELECT attempt_count,last_attempt_endpoint,last_sent_endpoint "
                             + "FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
@@ -985,16 +999,11 @@ public class TrackingServicePeerChallengeHandlerTest {
                 assertTrue(firstAttempt.moveToFirst());
                 assertEquals(1, firstAttempt.getInt(0));
                 assertEquals(peerIp + ":" + peerPort, firstAttempt.getString(1));
-                assertTrue("no successful UDP send must be recorded",
-                        firstAttempt.isNull(2) || firstAttempt.getString(2).isEmpty());
+                assertEquals("successful UDP send must persist the actual target endpoint",
+                        peerIp + ":" + peerPort, firstAttempt.getString(2));
             } finally {
                 firstAttempt.close();
             }
-
-            java.lang.reflect.Field secretField =
-                    TrackingService.class.getDeclaredField("RESCUE_SECRET");
-            secretField.setAccessible(true);
-            String secret = (String) secretField.get(null);
 
             final LanPathResourceOwner retiringSamePathOwner = samePathOwner;
             final LanChatListenerRuntime.Lease retiringSamePathLease = samePathLease;
