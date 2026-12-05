@@ -8959,3 +8959,120 @@ while True:rt.sleep(1)
                     finally:
                         stdout_stream.close()
                         stderr_stream.close()
+
+
+    def test_p0_1b_stale_message_downgrades_nonce_verified_endpoint_all_services(self):
+        import shutil
+        import socket
+        from lan_p2p_core import encode_packet, remember_peer_challenge
+
+        repo_root = Path(__file__).resolve().parents[1]
+        child_code = self._listener_child_code()
+        for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
+            with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
+                service = os.path.join(td, filename)
+                shutil.copyfile(repo_root / filename, service)
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+
+                db = os.path.join(td, "service.sqlite3")
+                marker = os.path.join(td, "claim")
+                release = os.path.join(td, "release")
+                rebound = os.path.join(td, "rebound")
+                request = os.path.join(td, "request")
+                result = os.path.join(td, "result")
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child_code, service, kind, str(port), db,
+                     "race", marker, release, os.path.join(td, "trigger"),
+                     rebound, request, result],
+                    cwd=td, env=self._env(repo_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                a = b = None
+                try:
+                    self._wait_file(rebound + ".initial", proc)
+                    a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    a.bind(("127.0.0.1", 8887))
+                    b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    b.bind(("127.0.0.1", 8888))
+
+                    old_message = encode_packet({
+                        "type": "chat.message",
+                        "sender_peer_id": "race-peer",
+                        "sender_peer_type": "python",
+                        "service_id": "race",
+                        "target_peer_id": "local-" + kind,
+                        "message_id": "race-message",
+                        "created_at_ms": 123456789,
+                        "display_name": "audit",
+                        "body": "older ingress must not downgrade verified route",
+                    }, "p0-audit-secret")
+                    a.sendto(old_message, ("127.0.0.1", port))
+                    self._wait_file(marker + ".claim", proc)
+
+                    hello = encode_packet({
+                        "type": "peer.hello",
+                        "sender_peer_id": "race-peer",
+                        "sender_peer_type": "python",
+                        "service_id": "race",
+                        "nonce": "race-hello-nonce",
+                        "listen_port": 8888,
+                        "challenge_only": True,
+                    }, "p0-audit-secret")
+                    b.sendto(hello, ("127.0.0.1", port))
+
+                    row = self._peer_row(db, scope, "race-peer")
+                    self.assertIsNotNone(row, "new HELLO endpoint was not persisted")
+                    self.assertEqual(row[1], 8888)
+                    self.assertEqual(row[2], "suspect")
+
+                    verified_nonce = "p0-1b-verified-" + kind
+                    self.assertTrue(remember_peer_challenge(
+                        db, scope, verified_nonce, "race-peer",
+                        "127.0.0.1", 8888, ttl_seconds=10),
+                        "could not persist nonce challenge for the new endpoint")
+                    peer_ack = encode_packet({
+                        "type": "peer.ack",
+                        "sender_peer_id": "race-peer",
+                        "sender_peer_type": "python",
+                        "service_id": "race",
+                        "reply_nonce": verified_nonce,
+                        "listen_port": 8888,
+                    }, "p0-audit-secret")
+                    b.sendto(peer_ack, ("127.0.0.1", port))
+
+                    deadline = time.time() + 8
+                    active_row = None
+                    while time.time() < deadline:
+                        active_row = self._peer_row(db, scope, "race-peer")
+                        if active_row and active_row[1] == 8888 and active_row[2] == "active":
+                            break
+                        time.sleep(0.02)
+                    self.assertIsNotNone(active_row)
+                    self.assertEqual(active_row[1], 8888)
+                    self.assertEqual(active_row[2], "active",
+                                     "nonce-bound challenge did not activate endpoint B")
+
+                    open(release + ".claim", "w").close()
+                    deadline = time.time() + 8
+                    downgraded_row = None
+                    while time.time() < deadline:
+                        downgraded_row = self._peer_row(db, scope, "race-peer")
+                        if downgraded_row and downgraded_row[1] == 8887:
+                            break
+                        time.sleep(0.02)
+
+                    self.assertIsNotNone(downgraded_row)
+                    self.assertEqual(downgraded_row[1], 8887,
+                                     "stale Message-lane endpoint did not overwrite verified endpoint B")
+                    self.assertEqual(downgraded_row[2], "suspect",
+                                     "stale suspect observation did not downgrade active route")
+                finally:
+                    if a:
+                        a.close()
+                    if b:
+                        b.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.communicate(timeout=5)
