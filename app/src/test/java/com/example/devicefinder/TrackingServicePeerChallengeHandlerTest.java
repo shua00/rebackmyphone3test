@@ -909,6 +909,12 @@ public class TrackingServicePeerChallengeHandlerTest {
                     oldLease.generation, samePathLease.generation);
             publishPrimaryPath(service, path, originalVersion, samePathOwner,
                     samePathSocket, 73L);
+            // The sender integration test starts after the replacement listener has
+            // completed a fresh authenticated admission. Durable-route inheritance across
+            // socket replacement is covered independently by the target-gate/markAttempt test.
+            registry.recordVerifiedPeer(peerId, fingerprint,
+                    new InetSocketAddress(peerAddress, peerPort), System.currentTimeMillis(),
+                    expiresAt, samePathSocket, samePathLease.generation);
 
             Method transmit = TrackingService.class.getDeclaredMethod(
                     "transmitLocalUdpMessage", String.class, String.class);
