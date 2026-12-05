@@ -719,6 +719,7 @@ public class TrackingServicePeerChallengeHandlerTest {
     private static final class ForwardingDatagramSocket extends DatagramSocket {
         private final InetAddress forwardAddress;
         private final int forwardPort;
+        private final DatagramSocket relaySocket;
         volatile InetSocketAddress requestedEndpoint;
         volatile String sendFailure;
         volatile int sendCalls;
@@ -728,6 +729,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             super(new InetSocketAddress(bindAddress, 0));
             this.forwardAddress = forwardAddress;
             this.forwardPort = forwardPort;
+            this.relaySocket = new DatagramSocket();
         }
 
         @Override
@@ -737,11 +739,19 @@ public class TrackingServicePeerChallengeHandlerTest {
             DatagramPacket forwarded = new DatagramPacket(packet.getData(), packet.getOffset(),
                     packet.getLength(), forwardAddress, forwardPort);
             try {
-                super.send(forwarded);
+                // Keep the production socket bound to the selected LAN interface, but use an
+                // independent loopback relay for deterministic CI delivery to the test receiver.
+                relaySocket.send(forwarded);
             } catch (java.io.IOException failure) {
                 sendFailure = failure.getClass().getName() + ": " + failure.getMessage();
                 throw failure;
             }
+        }
+
+        @Override
+        public void close() {
+            super.close();
+            relaySocket.close();
         }
     }
 
@@ -883,7 +893,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             });
 
             samePathOwner = new LanPathResourceOwner(originalVersion, lifecycle);
-            samePathSocket = new ForwardingDatagramSocket(localAddress, localAddress, peerPort);
+            samePathSocket = new ForwardingDatagramSocket(localAddress, InetAddress.getLoopbackAddress(), peerPort);
             samePathLease = runtime.register(
                     fingerprint, samePathSocket, originalVersion, samePathOwner);
             assertEquals("same-path socket replacement retains Path Generation",
