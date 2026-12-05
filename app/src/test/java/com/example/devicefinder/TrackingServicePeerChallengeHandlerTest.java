@@ -894,8 +894,32 @@ public class TrackingServicePeerChallengeHandlerTest {
             String localPeerId = (String) getPeerId.invoke(service);
             assertTrue(store.enqueueWithRecipientSnapshot(firstMessageId, localPeerId,
                     firstBody, now, Collections.emptyMap()));
+            assertEquals("the fixed recipient snapshot must contain the authenticated peer",
+                    1, store.loadTargets(firstMessageId).size());
+            assertTrue("durable admission marker must survive same-path socket replacement",
+                    store.hasFreshVerifiedPeerRoute(peerId, peerIp, peerPort,
+                            System.currentTimeMillis(), fingerprint,
+                            originalVersion.pathGeneration, serviceInstanceId));
+            assertEquals(1, runtime.unicastListenerCount());
+            assertEquals(1, registry.unicastListenerCount());
+            assertNotNull(runtime.get(fingerprint));
+            assertTrue(LanChatCachedRoutePolicy.isEligible(true, true,
+                    localAddress, prefixLength, peerAddress));
+            Method targetGate = TrackingService.class.getDeclaredMethod(
+                    "isCurrentLanChatTargetBinding", LanChatPathRegistry.RouteBinding.class,
+                    DatagramSocket.class, long.class, String.class, InetSocketAddress.class);
+            targetGate.setAccessible(true);
+            assertTrue("the production target gate must admit the inherited same-path route",
+                    (Boolean) targetGate.invoke(service, null, samePathSocket, 73L,
+                            peerId, new InetSocketAddress(peerAddress, peerPort)));
+            Method usablePath = TrackingService.class.getDeclaredMethod("hasUsableWifiLanPath");
+            usablePath.setAccessible(true);
+            assertTrue("the current primary listener path must be usable",
+                    (Boolean) usablePath.invoke(service));
 
             transmit.invoke(service, firstBody, firstMessageId);
+            assertNotNull("Outbox sender must reach the real DatagramSocket send seam",
+                    ((ForwardingDatagramSocket) samePathSocket).requestedEndpoint);
 
             java.lang.reflect.Field secretField =
                     TrackingService.class.getDeclaredField("RESCUE_SECRET");
