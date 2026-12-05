@@ -723,6 +723,8 @@ public class TrackingServicePeerChallengeHandlerTest {
         volatile InetSocketAddress requestedEndpoint;
         volatile String sendFailure;
         volatile int sendCalls;
+        final java.util.List<byte[]> sentPayloads =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
 
         ForwardingDatagramSocket(InetAddress bindAddress,
                 InetAddress forwardAddress, int forwardPort) throws java.net.SocketException {
@@ -736,6 +738,8 @@ public class TrackingServicePeerChallengeHandlerTest {
         public void send(DatagramPacket packet) throws java.io.IOException {
             requestedEndpoint = new InetSocketAddress(packet.getAddress(), packet.getPort());
             sendCalls++;
+            sentPayloads.add(java.util.Arrays.copyOfRange(
+                    packet.getData(), packet.getOffset(), packet.getOffset() + packet.getLength()));
             DatagramPacket forwarded = new DatagramPacket(packet.getData(), packet.getOffset(),
                     packet.getLength(), forwardAddress, forwardPort);
             try {
@@ -961,6 +965,21 @@ public class TrackingServicePeerChallengeHandlerTest {
                     TrackingService.class.getDeclaredField("RESCUE_SECRET");
             secretField.setAccessible(true);
             String secret = (String) secretField.get(null);
+            boolean senderEmittedExpectedMessage = false;
+            java.util.List<String> observedPacketTypes = new java.util.ArrayList<>();
+            for (byte[] payload : forwardingSocket.sentPayloads) {
+                JSONObject candidate = LanP2pProtocol.decode(payload, 0, payload.length, secret);
+                observedPacketTypes.add(candidate.optString("type"));
+                if ("chat.message".equals(candidate.optString("type"))
+                        && firstMessageId.equals(candidate.optString("message_id"))) {
+                    senderEmittedExpectedMessage = true;
+                }
+            }
+            assertTrue("real Outbox sender must pass the matching chat.message through the "
+                    + "production DatagramSocket seam; observed types=" + observedPacketTypes
+                    + ", sendCalls=" + forwardingSocket.sendCalls
+                    + ", endpoint=" + forwardingSocket.requestedEndpoint,
+                    senderEmittedExpectedMessage);
             JSONObject decoded = null;
             DatagramPacket received = null;
             long receiveDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500L);
