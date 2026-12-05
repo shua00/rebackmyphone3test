@@ -835,8 +835,7 @@ public class TrackingServicePeerChallengeHandlerTest {
                     (byte) (peerValue >>> 8), (byte) peerValue
             };
             Inet4Address peerAddress = (Inet4Address) InetAddress.getByAddress(peerBytes);
-            InetAddress loopback = InetAddress.getByName("127.0.0.1");
-            receiver = new DatagramSocket(new InetSocketAddress(loopback, 0));
+            receiver = new DatagramSocket(new InetSocketAddress(localAddress, 0));
             receiver.setSoTimeout(1500);
             String peerIp = peerAddress.getHostAddress();
             int peerPort = receiver.getLocalPort();
@@ -874,7 +873,7 @@ public class TrackingServicePeerChallengeHandlerTest {
             });
 
             samePathOwner = new LanPathResourceOwner(originalVersion, lifecycle);
-            samePathSocket = new ForwardingDatagramSocket(localAddress, loopback, peerPort);
+            samePathSocket = new ForwardingDatagramSocket(localAddress, localAddress, peerPort);
             samePathLease = runtime.register(
                     fingerprint, samePathSocket, originalVersion, samePathOwner);
             assertEquals("same-path socket replacement retains Path Generation",
