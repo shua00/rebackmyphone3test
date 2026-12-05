@@ -9244,12 +9244,26 @@ while True:rt.sleep(1)
                     open(release, "w").close()
                     self._wait_file(rebound, proc, timeout=20)
 
+                    # Releasing the old worker makes it attempt its Fragment ACK on
+                    # the retired Socket. That send must fail; durable work is not undone.
+                    open(release + ".fragment", "w").close()
+                    deadline = time.time() + 5
+                    old_send_attempts = 0
+                    while time.time() < deadline:
+                        try:
+                            with open(result + ".closed-send", encoding="utf-8") as stream:
+                                old_send_attempts = int(stream.read() or "0")
+                        except (OSError, ValueError):
+                            pass
+                        if old_send_attempts >= 1:
+                            break
+                        time.sleep(0.02)
+                    self.assertGreaterEqual(old_send_attempts, 1,
+                        "old Fragment worker did not attempt ACK through its retired Socket")
 
-                    # The old Message-lane task must drain before the tail fragment is
-                    # submitted: the production Dispatcher has one serial Message lane.
-                    # Otherwise the tail waits behind the deliberately paused old task.
-                    # The second Listener can then complete from the durable first fragment.
-                    # the durable message using the first generation's stored fragment.
+                    # The Message lane is serial. Drain the deliberately paused old task
+                    # before submitting the tail fragment, or the tail remains queued
+                    # behind it and cannot be ACKed by the new Listener.
                     sender_b.sendto(encode_packet(fragments[1], "p0-audit-secret"),
                                     ("127.0.0.1", port))
                     sender_b.settimeout(5)
@@ -9276,22 +9290,6 @@ while True:rt.sleep(1)
                             (scope, "fragment-peer", "fragment-generation-message")).fetchone()[0]
                     self.assertEqual(1, claimed, "reassembled message was not durably claimed exactly once")
 
-                    # Releasing the old worker makes it attempt its Fragment ACK on
-                    # the retired Socket. That send must fail; durable work is not undone.
-                    open(release + ".fragment", "w").close()
-                    deadline = time.time() + 5
-                    old_send_attempts = 0
-                    while time.time() < deadline:
-                        try:
-                            with open(result + ".closed-send", encoding="utf-8") as stream:
-                                old_send_attempts = int(stream.read() or "0")
-                        except (OSError, ValueError):
-                            pass
-                        if old_send_attempts >= 1:
-                            break
-                        time.sleep(0.02)
-                    self.assertGreaterEqual(old_send_attempts, 1,
-                        "old Fragment worker did not attempt ACK through its retired Socket")
                     peer_row = self._peer_row(db, scope, "fragment-peer")
                     self.assertIsNotNone(peer_row)
                     self.assertEqual(8888, peer_row[1],
