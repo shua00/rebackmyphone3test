@@ -527,16 +527,32 @@ public class TrackingService extends Service implements LocationListener {
             String ackType, int fragmentIndex) {
         if (messageId == null || messageId.isEmpty() || peerId == null || peerId.isEmpty()
                 || sourceAddress == null || context == null
-                || context.role != LanChatListenerKey.Role.UNICAST || !context.isCurrent()) return null;
-        java.net.InetSocketAddress endpoint =
+                || context.role != LanChatListenerKey.Role.UNICAST) return null;
+        final java.net.InetSocketAddress endpoint =
                 new java.net.InetSocketAddress(sourceAddress, sourcePort);
-        LanChatPathRegistry.RouteBinding binding =
-                lanChatPathRegistry.findCurrentPeerRouteBinding(peerId, context.pathFingerprint,
-                        context.socket, context.listenerGeneration, endpoint,
-                        android.os.SystemClock.elapsedRealtime());
-        if (binding == null || !binding.isCurrentAndUsable()) return null;
-        return new AckIngressReceipt(messageId, peerId, context, endpoint,
-                ackType, fragmentIndex, binding);
+        final java.util.concurrent.atomic.AtomicReference<AckIngressReceipt> captured =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            // Serialize receipt capture with Path Owner/Listener revoke. This is a short
+            // in-memory read-side admission only; no SQLite work or network I/O is done
+            // while the Path Gate is held.
+            boolean admitted = context.dispatch(lanDispatchGate, lanPathLifecycle, () -> {
+                LanChatPathRegistry.RouteBinding binding =
+                        lanChatPathRegistry.findCurrentPeerRouteBinding(peerId,
+                                context.pathFingerprint, context.socket,
+                                context.listenerGeneration, endpoint,
+                                android.os.SystemClock.elapsedRealtime());
+                if (binding == null || !binding.isCurrentAndUsable()
+                        || binding.listener.resourceOwner != context.resourceOwner
+                        || (binding.pathVersion != null
+                            && !binding.pathVersion.equals(context.pathVersion))) return;
+                captured.set(new AckIngressReceipt(messageId, peerId, context, endpoint,
+                        ackType, fragmentIndex, binding));
+            });
+            return admitted ? captured.get() : null;
+        } catch (Exception rejected) {
+            return null;
+        }
     }
 
     // A challenge nonce is valid only on the exact listener path/socket epoch that sent it.
