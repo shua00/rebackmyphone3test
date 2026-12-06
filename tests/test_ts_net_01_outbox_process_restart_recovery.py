@@ -153,6 +153,50 @@ finally:
 """
             _run_child(verifier, db_path)
 
+
+    def test_chat_message_claim_and_history_survive_process_restart(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            isolated_chat_module = temp_root / "chat_restart_probe.py"
+            shutil.copyfile(ROOT / "chat.py", isolated_chat_module)
+
+            producer = r"""
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("chat_restart_probe", sys.argv[1])
+chat = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(chat)
+claim = chat._claim_chat_message("sender-peer", "msg-inbox-restart-001",
+                                 "inbox durable body")
+assert claim is True, claim
+"""
+            _run_child(producer, isolated_chat_module)
+
+            # Importing the isolated production module in a new interpreter
+            # reopens its same on-disk SQLite file and rebuilds CHAT_MESSAGES.
+            consumer = r"""
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("chat_restart_probe", sys.argv[1])
+chat = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(chat)
+matches = [item for item in chat.CHAT_MESSAGES
+           if item.get("sender") == "sender-peer"
+           and item.get("content") == "inbox durable body"]
+assert len(matches) == 1, chat.CHAT_MESSAGES
+duplicate = chat._claim_chat_message("sender-peer", "msg-inbox-restart-001",
+                                     "inbox durable body")
+assert duplicate is False, duplicate
+conflict = chat._claim_chat_message("sender-peer", "msg-inbox-restart-001",
+                                    "different payload")
+assert conflict is None, conflict
+assert len([item for item in chat._load_chat_history()
+            if item.get("sender") == "sender-peer"]) == 1
+"""
+            _run_child(consumer, isolated_chat_module)
+
     def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "uncommitted-outbox.sqlite3"
