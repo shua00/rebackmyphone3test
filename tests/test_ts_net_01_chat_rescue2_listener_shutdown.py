@@ -41,7 +41,7 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             except OSError:
                 return False
 
-    def _run_child(self, script, ports, signal_number=None):
+    def _run_child(self, script, ports, signal_number=None, expected_returncode=0):
         with tempfile.TemporaryDirectory(prefix="ts-net-listener-stop-") as tmp:
             env = os.environ.copy()
             env["TS_NET_REPO_ROOT"] = str(ROOT)
@@ -66,7 +66,8 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     if signal_number is not None:
                         proc.send_signal(signal_number)
                     code = proc.wait(timeout=8)
-                    self.assertEqual(0, code, "service subprocess did not exit normally")
+                    self.assertEqual(expected_returncode, code,
+                                     "unexpected service subprocess exit code")
                     self.assertTrue(self._wait(lambda: self._can_bind(ports[0], socket.SOCK_STREAM)),
                                     "HTTP port remained bound after process exit")
                     self.assertTrue(self._wait(lambda: self._can_bind(ports[1], socket.SOCK_DGRAM)),
@@ -126,6 +127,52 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
         """
         self._run_child(script, (tcp, udp))
 
+
+
+    def test_chat_real_http_and_udp_listeners_are_reclaimed_by_os_after_sigterm(self):
+        tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
+        script = """
+            import os, sys, threading
+            sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+            import chat
+            from http.server import HTTPServer
+            chat.WEB_PORT = int(os.environ["TS_NET_TCP"])
+            chat.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            chat.CHAT_DB = os.path.join(os.environ["TS_NET_TMP"], "chat-sigterm.sqlite3")
+            chat._start_v2_recovery_retry_worker = lambda: None
+            chat.send_startup_peer_beacon = lambda *a, **k: False
+            chat.get_subnet_broadcasts = lambda: ()
+            threading.Thread(target=chat.udp_listener, daemon=True).start()
+            server = HTTPServer(("127.0.0.1", chat.WEB_PORT), chat.RequestHandler)
+            server.serve_forever()
+        """
+        self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=-signal.SIGTERM)
+
+    def test_rescue2_real_log_and_udp_listeners_are_reclaimed_by_os_after_sigterm(self):
+        tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
+        script = """
+            import os, sys, threading, time
+            sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+            import rescue2
+            rescue2.LOG_PORT = int(os.environ["TS_NET_TCP"])
+            rescue2.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            rescue2._CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "rescue-sigterm.sqlite3")
+            rescue2._DIAG_LOG_PATH = os.path.join(os.environ["TS_NET_TMP"], "rescue-sigterm.log")
+            rescue2._start_v2_recovery_retry_worker = lambda: None
+            rescue2.send_startup_peer_beacon = lambda *a, **k: False
+            rescue2.directed_broadcast_addresses = lambda paths: ()
+            rescue2.enumerate_ipv4_paths = lambda: ()
+            rescue2.get_subnet_broadcast = lambda: None
+            threading.Thread(target=rescue2.start_log_receiver, daemon=True).start()
+            threading.Thread(target=rescue2.udp_listener, daemon=True).start()
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
+                time.sleep(0.02)
+            if not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
+                raise RuntimeError("rescue2 listeners failed to become ready")
+            threading.Event().wait(30)
+        """
+        self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=-signal.SIGTERM)
 
 if __name__ == "__main__":
     unittest.main()
