@@ -10575,7 +10575,18 @@ public class TrackingService extends Service implements LocationListener {
                         }
 
                         commandsInFlight.add(cmdId);
-                        recordCommandFeedback(cmdId, cmdType, "executing", "正在调用设备端指令处理入口");
+                        boolean executionRecorded = recordCommandFeedback(
+                                cmdId, cmdType, "executing", "正在调用设备端指令处理入口");
+                        if (!executionRecorded && !retryableChat) {
+                            // A non-idempotent side effect must not begin unless its
+                            // crash-recovery marker is durably committed. Stable-ID
+                            // chat fallback is the only replay-safe exception.
+                            commandsInFlight.remove(cmdId);
+                            FileLogger.log(TrackingService.this, "HTTP_CMD",
+                                    "⚠️ executing 状态未能持久化，拒绝启动非 chat 指令: "
+                                            + cmdType + "(" + cmdId + ")");
+                            continue;
+                        }
                         boolean commandAccepted;
                         try { commandAccepted = dispatchHttpCommand(cmdType, cmdPayload); }
                         finally { commandsInFlight.remove(cmdId); }
@@ -10745,8 +10756,8 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     /** 同一 command_id 只保留最新反馈；commit 确保断网/进程重启后仍可补交。 */
-    private void recordCommandFeedback(String commandId, String action, String status, String detail) {
-        if (commandId == null || commandId.isEmpty()) return;
+    private boolean recordCommandFeedback(String commandId, String action, String status, String detail) {
+        if (commandId == null || commandId.isEmpty()) return false;
         synchronized (COMMAND_FEEDBACK_LOCK) {
             try {
                 JSONArray old = loadCommandFeedback();
@@ -10784,8 +10795,10 @@ public class TrackingService extends Service implements LocationListener {
                 boolean ok = getSharedPreferences("device_finder_prefs", MODE_PRIVATE).edit()
                         .putString(PREF_COMMAND_FEEDBACK, trimmed.toString()).commit();
                 if (!ok) FileLogger.log(this, "HTTP_CMD", "⚠️ command_feedback 本地持久化未确认: " + commandId);
+                return ok;
             } catch (Exception e) {
                 FileLogger.log(this, "HTTP_CMD", "❌ 保存 command_feedback 失败: " + e.getMessage());
+                return false;
             }
         }
     }
