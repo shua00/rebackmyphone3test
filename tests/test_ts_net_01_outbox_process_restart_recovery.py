@@ -281,27 +281,28 @@ assert server.persist_outgoing_message(
     server.CHAT_DEDUP_DB, "server2", "server-peer",
     "msg-feedback-terminal-001", "body", ["peer-A"])
 assert server.enqueue_command("peer-A", "chat_msg", payload)
+command_id = server.get_pending_commands("peer-A")[0]["id"]
 conn = sqlite3.connect("track_history.db")
 try:
     conn.execute(
         "INSERT INTO command_feedback "
         "(command_id,device_id,action,status,detail,created_at,updated_at) "
         "VALUES(?,?,?,?,?,?,?)",
-        ("cmd-feedback-001", "peer-A", "chat_msg", "failed",
+        (command_id, "peer-A", "chat_msg", "failed",
          "previous terminal result", 1.0, 1.0))
     conn.commit()
 finally:
     conn.close()
 # Existing terminal failed state wins over this late succeeded update.
 assert server.process_command_feedback("peer-A", [{
-    "command_id": "cmd-feedback-001", "action": "chat_msg",
+    "command_id": command_id, "action": "chat_msg",
     "status": "succeeded", "detail": "late success"
 }]) == 1
 conn = sqlite3.connect("track_history.db")
 try:
     feedback = conn.execute(
         "SELECT status FROM command_feedback WHERE command_id=? AND device_id=?",
-        ("cmd-feedback-001", "peer-A")).fetchone()
+        (command_id, "peer-A")).fetchone()
     pending = conn.execute(
         "SELECT id FROM pending_commands WHERE device_id=? AND action='chat_msg'",
         ("peer-A",)).fetchall()
@@ -340,8 +341,9 @@ server.CHAT_DEDUP_DB = os.path.join(os.getcwd(), "feedback-retry-chat.sqlite3")
 payload = server.encode_chat_http_fallback_payload(
     "msg-feedback-retry-001", "server-peer", "Server", "retry body")
 assert server.enqueue_command("peer-B", "chat_msg", payload)
+command_id = server.get_pending_commands("peer-B")[0]["id"]
 feedback = [{
-    "command_id": "cmd-feedback-retry-001", "action": "chat_msg",
+    "command_id": command_id, "action": "chat_msg",
     "status": "accepted", "detail": "accepted"
 }]
 assert server.process_command_feedback("peer-B", feedback) == 1
@@ -351,7 +353,7 @@ conn = sqlite3.connect("track_history.db")
 try:
     saved = conn.execute(
         "SELECT status FROM command_feedback WHERE command_id=? AND device_id=?",
-        ("cmd-feedback-retry-001", "peer-B")).fetchone()
+        (command_id, "peer-B")).fetchone()
     assert saved == ("accepted",), saved
 finally:
     conn.close()
