@@ -72,6 +72,24 @@ public class TrackingServicePeerChallengeHandlerTest {
         return latch.getCount() == 0L;
     }
 
+    private static boolean awaitSuccessfulSendEndpoint(LanChatStore store, String messageId,
+            String peerId, String endpoint, long timeoutMs) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) {
+            android.database.Cursor cursor = null;
+            try {
+                cursor = store.getReadableDatabase().rawQuery(
+                        "SELECT last_sent_endpoint FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
+                        new String[]{messageId, peerId});
+                if (cursor.moveToFirst() && endpoint.equals(cursor.getString(0))) return true;
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+            Thread.sleep(5L);
+        }
+        return false;
+    }
+
     @Test
     public void realPeerAckHandlerCanPromoteCompatibilityRouteAfterLeaseRevocation()
             throws Exception {
@@ -990,6 +1008,10 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertEquals("chat.message", firstPacket.optString("type"));
             assertEquals(firstMessageId, firstPacket.optString("message_id"));
             assertEquals(firstBody, firstPacket.optString("body"));
+
+            assertTrue("successful-send endpoint is persisted asynchronously after UDP dispatch",
+                    awaitSuccessfulSendEndpoint(store, firstMessageId, peerId,
+                            peerIp + ":" + peerPort, 3000L));
 
             android.database.Cursor firstAttempt = store.getReadableDatabase().rawQuery(
                     "SELECT attempt_count,last_attempt_endpoint,last_sent_endpoint "
