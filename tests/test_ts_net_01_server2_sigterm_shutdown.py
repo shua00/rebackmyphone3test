@@ -25,6 +25,13 @@ class Server2SigtermShutdownTests(unittest.TestCase):
             time.sleep(0.025)
         return False
 
+    def _port_accepts(self, port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+                return True
+        except OSError:
+            return False
+
     def test_sigterm_terminates_process_without_executor_drain(self):
         port = self._free_port()
         root = Path(__file__).resolve().parents[1]
@@ -68,6 +75,8 @@ class Server2SigtermShutdownTests(unittest.TestCase):
             )
             client = None
             try:
+                self.assertTrue(self._wait_for(lambda: self._port_accepts(port)),
+                                "real server2 listener did not bind")
                 client = socket.create_connection(("127.0.0.1", port), timeout=5)
                 client.sendall(b"GET /sigterm-audit HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n")
                 self.assertTrue(self._wait_for(lambda: Path(tmp, "started").exists()),
