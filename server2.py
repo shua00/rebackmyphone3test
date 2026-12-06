@@ -1273,9 +1273,10 @@ def process_command_feedback(dev_id, feedback_items):
     # Only a persisted accepted status means dispatchHttpCommand committed the Android Inbox.
     # Retire the HTTP fallback only after the matching shared-ID outbox ACK is durable.
     reconciled_chat_command_ids = set()
-    for command_id, envelope in [
-            (command_id, envelope)
-            for command_id, envelope in chat_fallback_candidates]:
+    # Reconcile only statuses read back from SQLite as accepted/succeeded.
+    # A candidate can be rejected by terminal-state monotonicity (e.g. a late
+    # succeeded after an already-persisted failed result).
+    for command_id, envelope in persisted_chat_acks:
         if acknowledge_outgoing_message(
                 CHAT_DEDUP_DB, "server2", envelope["message_id"], dev_id):
             reconciled_chat_command_ids.add(command_id)
@@ -1283,7 +1284,6 @@ def process_command_feedback(dev_id, feedback_items):
             with print_lock:
                 print(f"⚠️ HTTP chat accepted but outbox ACK reconcile deferred; fallback retained: {dev_id}")
 
-    
     # chat_msg is idempotently replayable, so uncertain/failed results must remain queued.
     terminal_ids = {
         row[0] for row in valid
