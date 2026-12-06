@@ -1078,7 +1078,7 @@ public class TrackingServicePeerChallengeHandlerTest {
 
 
     @Test
-    public void authenticatedAcksQueuedOnCurrentListenerAreDroppedAfterSamePathRebind()
+    public void authenticatedAcksQueuedBeforeSamePathRebindPersistWithoutOldSocketAuthority()
             throws Exception {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
@@ -1231,9 +1231,9 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertTrue("both real ACK workers must finish before the executor barrier",
                     ackBarrier.await(5L, TimeUnit.SECONDS));
 
-            assertEquals("current implementation drops the already-received fragment ACK after revoke",
-                    "00", store.loadTargetFragmentAckBitmap(fragmentMessageId, peerId));
-            assertFalse("current implementation drops the already-received final ACK after revoke",
+            assertEquals("ingress receipt preserves the already-validated Fragment ACK after revoke",
+                    "10", store.loadTargetFragmentAckBitmap(fragmentMessageId, peerId));
+            assertTrue("ingress receipt preserves the already-validated final ACK after revoke",
                     store.isTargetAcked(finalMessageId, peerId));
             assertTrue("replacement route remains current; the drop is caused by the old ingress Context gate",
                     replacementContext.isCurrent());
@@ -1349,8 +1349,55 @@ public class TrackingServicePeerChallengeHandlerTest {
                     wrongEndpointBarrier.await(5L, TimeUnit.SECONDS));
             assertEquals("wrong endpoint must not change the Fragment ACK bitmap", "00",
                     store.loadTargetFragmentAckBitmap(wrongEndpointFragmentId, peerId));
+
             assertFalse("wrong endpoint must not persist a final Chat ACK",
                     store.isTargetAcked(wrongEndpointFinalId, peerId));
+
+            // Correct HMAC and endpoint are insufficient when the authenticated Peer ID
+            // is not the fixed Outbox recipient and the message discovery window is closed.
+            String wrongPeerFragmentId = "ack-queue-wrong-peer-fragment-" + System.nanoTime();
+            String wrongPeerFinalId = "ack-queue-wrong-peer-final-" + System.nanoTime();
+            String wrongPeerId = "unadmitted-ack-peer-" + System.nanoTime();
+            long wrongPeerNow = System.currentTimeMillis();
+            assertTrue(store.enqueueWithRecipientSnapshot(wrongPeerFragmentId, localPeerId,
+                    "wrong peer must not be admitted", wrongPeerNow, routes));
+            assertTrue(store.initializeTargetFragmentProgress(wrongPeerFragmentId, peerId, 2));
+            assertTrue(store.enqueueWithRecipientSnapshot(wrongPeerFinalId, localPeerId,
+                    "wrong peer final ACK must not be admitted", wrongPeerNow + 1L, routes));
+            assertFalse("fixed-recipient test message has no open discovery window",
+                    store.isDiscoveryPending(wrongPeerFinalId));
+
+            JSONObject wrongPeerFragmentAck = LanP2pProtocol.create(
+                    "chat.fragment.ack", wrongPeerId, "android", "android-main");
+            wrongPeerFragmentAck.put("message_id", wrongPeerFragmentId);
+            wrongPeerFragmentAck.put("target_peer_id", localPeerId);
+            wrongPeerFragmentAck.put("fragment_index", 0);
+            wrongPeerFragmentAck.put("status", "received");
+            byte[] wrongPeerFragmentBytes = LanP2pProtocol.encode(wrongPeerFragmentAck, secret);
+            DatagramPacket wrongPeerFragmentPacket = new DatagramPacket(
+                    wrongPeerFragmentBytes, wrongPeerFragmentBytes.length, peerAddress, peerPort);
+
+            JSONObject wrongPeerFinalAck = LanP2pProtocol.create(
+                    "chat.ack", wrongPeerId, "android", "android-main");
+            wrongPeerFinalAck.put("message_id", wrongPeerFinalId);
+            wrongPeerFinalAck.put("target_peer_id", localPeerId);
+            wrongPeerFinalAck.put("status", "stored");
+            byte[] wrongPeerFinalBytes = LanP2pProtocol.encode(wrongPeerFinalAck, secret);
+            DatagramPacket wrongPeerFinalPacket = new DatagramPacket(
+                    wrongPeerFinalBytes, wrongPeerFinalBytes.length, peerAddress, peerPort);
+
+            service.handleSecondaryLanRealtimePacket(replacementSocket,
+                    wrongPeerFragmentPacket, SystemClock.elapsedRealtime(), replacementContext);
+            service.handleSecondaryLanRealtimePacket(replacementSocket,
+                    wrongPeerFinalPacket, SystemClock.elapsedRealtime(), replacementContext);
+            CountDownLatch wrongPeerBarrier = new CountDownLatch(1);
+            ackExecutor.execute(wrongPeerBarrier::countDown);
+            assertTrue("wrong-Peer ACK handlers must finish before the barrier",
+                    wrongPeerBarrier.await(5L, TimeUnit.SECONDS));
+            assertEquals("wrong Peer ID must not mutate the fixed recipient Fragment bitmap", "00",
+                    store.loadTargetFragmentAckBitmap(wrongPeerFragmentId, peerId));
+            assertFalse("wrong Peer ID with closed discovery window must not ACK the target",
+                    store.isTargetAcked(wrongPeerFinalId, peerId));
         } finally {
             releaseBlocker.countDown();
             try {
