@@ -1237,8 +1237,71 @@ public class TrackingServicePeerChallengeHandlerTest {
                     store.isTargetAcked(finalMessageId, peerId));
             assertTrue("replacement route remains current; the drop is caused by the old ingress Context gate",
                     replacementContext.isCurrent());
+
             assertEquals("same-path replacement does not create a second listener",
                     1, runtime.unicastListenerCount());
+
+            // Positive control: the same ACK payloads must persist when admitted through
+            // the replacement Listener Context that remains current through worker execution.
+            String controlFragmentMessageId = "ack-queue-control-fragment-" + System.nanoTime();
+            String controlFinalMessageId = "ack-queue-control-final-" + System.nanoTime();
+            long controlNow = System.currentTimeMillis();
+            assertTrue(store.enqueueWithRecipientSnapshot(controlFragmentMessageId, localPeerId,
+                    "fragment ACK current-context control", controlNow, routes));
+            assertTrue(store.initializeTargetFragmentProgress(controlFragmentMessageId, peerId, 2));
+            assertTrue(store.enqueueWithRecipientSnapshot(controlFinalMessageId, localPeerId,
+                    "final ACK current-context control", controlNow + 1L, routes));
+
+            JSONObject controlFragmentAck = LanP2pProtocol.create(
+                    "chat.fragment.ack", peerId, "android", "android-main");
+            controlFragmentAck.put("message_id", controlFragmentMessageId);
+            controlFragmentAck.put("target_peer_id", localPeerId);
+            controlFragmentAck.put("fragment_index", 0);
+            controlFragmentAck.put("status", "received");
+            byte[] controlFragmentBytes = LanP2pProtocol.encode(controlFragmentAck, secret);
+            DatagramPacket controlFragmentPacket = new DatagramPacket(
+                    controlFragmentBytes, controlFragmentBytes.length, peerAddress, peerPort);
+            JSONObject controlFinalAck = LanP2pProtocol.create(
+                    "chat.ack", peerId, "android", "android-main");
+            controlFinalAck.put("message_id", controlFinalMessageId);
+            controlFinalAck.put("target_peer_id", localPeerId);
+            controlFinalAck.put("status", "stored");
+            byte[] controlFinalBytes = LanP2pProtocol.encode(controlFinalAck, secret);
+            DatagramPacket controlFinalPacket = new DatagramPacket(
+                    controlFinalBytes, controlFinalBytes.length, peerAddress, peerPort);
+
+            service.handleSecondaryLanRealtimePacket(replacementSocket, controlFragmentPacket,
+                    SystemClock.elapsedRealtime(), replacementContext);
+            service.handleSecondaryLanRealtimePacket(replacementSocket, controlFinalPacket,
+                    SystemClock.elapsedRealtime(), replacementContext);
+            CountDownLatch controlBarrier = new CountDownLatch(1);
+            ackExecutor.execute(controlBarrier::countDown);
+            assertTrue("current replacement Context ACKs must finish before the barrier",
+                    controlBarrier.await(5L, TimeUnit.SECONDS));
+            assertEquals("current-context Fragment ACK is a positive control", "10",
+                    store.loadTargetFragmentAckBitmap(controlFragmentMessageId, peerId));
+            assertTrue("current-context final Chat ACK is a positive control",
+                    store.isTargetAcked(controlFinalMessageId, peerId));
+
+            // Negative control: a packet with a bad HMAC must not enter the ACK executor.
+            String invalidMessageId = "ack-queue-invalid-hmac-" + System.nanoTime();
+            assertTrue(store.enqueueWithRecipientSnapshot(invalidMessageId, localPeerId,
+                    "invalid HMAC must not be admitted", System.currentTimeMillis(), routes));
+            JSONObject invalidAck = LanP2pProtocol.create(
+                    "chat.ack", peerId, "android", "android-main");
+            invalidAck.put("message_id", invalidMessageId);
+            invalidAck.put("target_peer_id", localPeerId);
+            invalidAck.put("status", "stored");
+            byte[] invalidBytes = LanP2pProtocol.encode(invalidAck, "wrong-test-secret");
+            DatagramPacket invalidPacket = new DatagramPacket(
+                    invalidBytes, invalidBytes.length, peerAddress, peerPort);
+            int queuedBeforeInvalid = ackExecutor.getQueue().size();
+            service.handleSecondaryLanRealtimePacket(replacementSocket, invalidPacket,
+                    SystemClock.elapsedRealtime(), replacementContext);
+            assertEquals("bad HMAC must not enqueue a durable ACK task",
+                    queuedBeforeInvalid, ackExecutor.getQueue().size());
+            assertFalse("bad HMAC must not persist a final ACK",
+                    store.isTargetAcked(invalidMessageId, peerId));
         } finally {
             releaseBlocker.countDown();
             try {
