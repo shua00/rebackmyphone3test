@@ -197,6 +197,59 @@ assert len([item for item in chat._load_chat_history()
 """
             _run_child(consumer, isolated_chat_module)
 
+
+    def test_server2_http_command_queue_restores_from_sqlite_after_restart(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            isolated_server_module = temp_root / "server2_restart_probe.py"
+            shutil.copyfile(ROOT / "server2.py", isolated_server_module)
+
+            producer = r"""
+import importlib.util
+import os
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("server2_restart_probe", sys.argv[1])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+assert server.enqueue_command(
+    "device-restart-01", "custom_msg", {"message": "persisted command"})
+queued = server.get_pending_commands("device-restart-01")
+assert len(queued) == 1, queued
+assert queued[0]["payload"] == {"message": "persisted command"}, queued
+"""
+            _run_child(producer, isolated_server_module)
+
+            consumer = r"""
+import importlib.util
+import os
+import sqlite3
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("server2_restart_probe", sys.argv[1])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+restored = server.get_pending_commands("device-restart-01")
+assert len(restored) == 1, restored
+command_id = restored[0]["id"]
+assert command_id and restored[0]["type"] == "custom_msg", restored
+assert restored[0]["payload"] == {"message": "persisted command"}, restored
+server.process_executed_commands("device-restart-01", [command_id])
+assert server.get_pending_commands("device-restart-01") == []
+conn = sqlite3.connect("track_history.db")
+try:
+    rows = conn.execute(
+        "SELECT id FROM pending_commands WHERE device_id=?",
+        ("device-restart-01",)
+    ).fetchall()
+    assert rows == [], rows
+finally:
+    conn.close()
+"""
+            _run_child(consumer, isolated_server_module)
+
     def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "uncommitted-outbox.sqlite3"
