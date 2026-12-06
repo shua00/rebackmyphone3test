@@ -1,13 +1,15 @@
 """Real two-process durability checks for the Python LAN P2P outbox.
 
-These tests call the production lan_p2p_core storage functions against a temporary
-SQLite database. They intentionally do not start network listeners or claim
-end-to-end delivery; process A exits after durable commit and process B reopens
-the same database and exercises the production recovery query.
+The production lan_p2p_core storage functions run against a temporary SQLite
+database. Process A exits after durable commit; process B reopens the same DB
+and exercises the production recovery query. This is not an end-to-end delivery
+or real listener restart test.
 """
 import os
 import subprocess
 import sys
+import tempfile
+import unittest
 from pathlib import Path
 
 
@@ -25,17 +27,19 @@ def _run_child(script, db_path):
         capture_output=True,
         timeout=15,
     )
-    assert completed.returncode == 0, (
-        "child process failed\nstdout:\n{}\nstderr:\n{}".format(
-            completed.stdout, completed.stderr
+    if completed.returncode != 0:
+        raise AssertionError(
+            "child process failed\nstdout:\n{}\nstderr:\n{}".format(
+                completed.stdout, completed.stderr
+            )
         )
-    )
-    return completed
 
 
-def test_committed_outbox_and_fixed_recipient_snapshot_survive_process_restart(tmp_path):
-    db_path = tmp_path / "restart-outbox.sqlite3"
-    producer = r"""
+class OutboxProcessRestartRecoveryTests(unittest.TestCase):
+    def test_committed_outbox_and_fixed_recipient_snapshot_survive_process_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "restart-outbox.sqlite3"
+            producer = r"""
 import sys
 from lan_p2p_core import persist_outgoing_message, record_peer
 db = sys.argv[1]
@@ -49,10 +53,10 @@ assert persist_outgoing_message(
     db, "chat.py", "chat-service", "msg-restart-001",
     "durable body", ["peer-A", "peer-B"], created_at_ms=1700000000000)
 """
-    _run_child(producer, db_path)
+            _run_child(producer, db_path)
 
-    # A distinct interpreter represents a restarted service process.
-    consumer = r"""
+            # A distinct interpreter represents a restarted service process.
+            consumer = r"""
 import sqlite3
 import sys
 from lan_p2p_core import load_pending_outgoing_for_peer, record_peer
@@ -81,22 +85,22 @@ try:
 finally:
     conn.close()
 """
-    _run_child(consumer, db_path)
+            _run_child(consumer, db_path)
 
-
-def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(tmp_path):
-    db_path = tmp_path / "uncommitted-outbox.sqlite3"
-    producer = r"""
+    def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "uncommitted-outbox.sqlite3"
+            producer = r"""
 import sqlite3
 import sys
 db = sqlite3.connect(sys.argv[1])
 db.execute("CREATE TABLE transient_work (id TEXT PRIMARY KEY, payload TEXT)")
 db.execute("INSERT INTO transient_work VALUES('not-committed', 'memory-like work')")
-# Deliberately exit without COMMIT; interpreter teardown rolls back the transaction.
+# Deliberately exit without COMMIT; interpreter shutdown closes and rolls back.
 """
-    _run_child(producer, db_path)
+            _run_child(producer, db_path)
 
-    consumer = r"""
+            consumer = r"""
 import sqlite3
 import sys
 db = sqlite3.connect(sys.argv[1])
@@ -107,4 +111,8 @@ try:
 finally:
     db.close()
 """
-    _run_child(consumer, db_path)
+            _run_child(consumer, db_path)
+
+
+if __name__ == "__main__":
+    unittest.main()
