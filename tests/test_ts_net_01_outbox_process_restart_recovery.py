@@ -256,6 +256,126 @@ finally:
 """
             _run_child(consumer, isolated_server_module)
 
+
+    def test_server2_does_not_ack_outbox_when_succeeded_feedback_was_rejected_by_terminal_state(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            isolated_server_module = temp_root / "server2_feedback_probe.py"
+            shutil.copyfile(ROOT / "server2.py", isolated_server_module)
+            script = r"""
+import importlib.util
+import json
+import os
+import sqlite3
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("server2_feedback_probe", sys.argv[1])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+server.CHAT_DEDUP_DB = os.path.join(os.getcwd(), "feedback-chat-dedup.sqlite3")
+payload = server.encode_chat_http_fallback_payload(
+    "msg-feedback-terminal-001", "server-peer", "Server", "body")
+assert server.persist_outgoing_message(
+    server.CHAT_DEDUP_DB, "server2", "server-peer",
+    "msg-feedback-terminal-001", "body", ["peer-A"])
+assert server.enqueue_command("peer-A", "chat_msg", payload)
+conn = sqlite3.connect("track_history.db")
+try:
+    conn.execute(
+        "INSERT INTO command_feedback "
+        "(command_id,device_id,action,status,detail,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("cmd-feedback-001", "peer-A", "chat_msg", "failed",
+         "previous terminal result", 1.0, 1.0))
+    conn.commit()
+finally:
+    conn.close()
+# Existing terminal failed state wins over this late succeeded update.
+assert server.process_command_feedback("peer-A", [{
+    "command_id": "cmd-feedback-001", "action": "chat_msg",
+    "status": "succeeded", "detail": "late success"
+}]) == 1
+conn = sqlite3.connect("track_history.db")
+try:
+    feedback = conn.execute(
+        "SELECT status FROM command_feedback WHERE command_id=? AND device_id=?",
+        ("cmd-feedback-001", "peer-A")).fetchone()
+    pending = conn.execute(
+        "SELECT id FROM pending_commands WHERE device_id=? AND action='chat_msg'",
+        ("peer-A",)).fetchall()
+finally:
+    conn.close()
+outbox = sqlite3.connect(server.CHAT_DEDUP_DB)
+try:
+    target = outbox.execute(
+        "SELECT status FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
+        ("msg-feedback-terminal-001", "peer-A")).fetchone()
+finally:
+    outbox.close()
+assert feedback == ("failed",), feedback
+assert len(pending) == 1, pending
+assert target == ("pending",), target
+"""
+            _run_child(script, isolated_server_module)
+
+    def test_server2_retries_chat_feedback_reconciliation_after_outbox_ack_was_unavailable(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            isolated_server_module = temp_root / "server2_feedback_retry_probe.py"
+            shutil.copyfile(ROOT / "server2.py", isolated_server_module)
+            script = r"""
+import importlib.util
+import os
+import sqlite3
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("server2_feedback_retry_probe", sys.argv[1])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+server.CHAT_DEDUP_DB = os.path.join(os.getcwd(), "feedback-retry-chat.sqlite3")
+payload = server.encode_chat_http_fallback_payload(
+    "msg-feedback-retry-001", "server-peer", "Server", "retry body")
+assert server.enqueue_command("peer-B", "chat_msg", payload)
+feedback = [{
+    "command_id": "cmd-feedback-retry-001", "action": "chat_msg",
+    "status": "accepted", "detail": "accepted"
+}]
+assert server.process_command_feedback("peer-B", feedback) == 1
+assert len(server.get_pending_commands("peer-B")) == 1
+# The accepted feedback is durable, but the matching Outbox row is not yet present.
+conn = sqlite3.connect("track_history.db")
+try:
+    saved = conn.execute(
+        "SELECT status FROM command_feedback WHERE command_id=? AND device_id=?",
+        ("cmd-feedback-retry-001", "peer-B")).fetchone()
+    assert saved == ("accepted",), saved
+finally:
+    conn.close()
+assert server.persist_outgoing_message(
+    server.CHAT_DEDUP_DB, "server2", "server-peer",
+    "msg-feedback-retry-001", "retry body", ["peer-B"])
+# Re-delivery of the same feedback must reconcile the ACK and retire fallback.
+assert server.process_command_feedback("peer-B", feedback) == 1
+assert server.get_pending_commands("peer-B") == []
+outbox = sqlite3.connect(server.CHAT_DEDUP_DB)
+try:
+    target = outbox.execute(
+        "SELECT status FROM lan_outbox_targets WHERE message_id=? AND peer_id=?",
+        ("msg-feedback-retry-001", "peer-B")).fetchone()
+    aggregate = outbox.execute(
+        "SELECT state FROM lan_outbox WHERE message_id=?",
+        ("msg-feedback-retry-001",)).fetchone()
+finally:
+    outbox.close()
+assert target == ("acked",), target
+assert aggregate == ("delivered",), aggregate
+"""
+            _run_child(script, isolated_server_module)
+
     def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "uncommitted-outbox.sqlite3"
