@@ -540,8 +540,8 @@ server.CHAT_DEDUP_DB = os.path.join(os.getcwd(), "feedback-restart-outbox.sqlite
 queued = server.get_pending_commands("peer-restart")
 assert len(queued) == 1, queued
 command_id = queued[0]["id"]
-payload = queued[0]["payload"]
-assert payload["message_id"] == "msg-feedback-restart-001", payload
+envelope = server.decode_chat_http_fallback_payload(queued[0]["payload"])
+assert envelope and envelope["message_id"] == "msg-feedback-restart-001", envelope
 assert server.persist_outgoing_message(
     server.CHAT_DEDUP_DB, "server2", "server-peer",
     "msg-feedback-restart-001", "restart reconcile body", ["peer-restart"])
