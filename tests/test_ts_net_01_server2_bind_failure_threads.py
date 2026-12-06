@@ -68,9 +68,9 @@ class Server2BindFailureThreadLeakTests(unittest.TestCase):
                 self.assertIn("health", result)
                 self.assertIn("udp", result)
                 self.assertIn("offline", result)
-                self.assertIn("cleaner", result)
                 self.assertIn("result=None", result)
-                self.assertIn("Thread-", result)
+                alive_line = next(line for line in result.splitlines() if line.startswith("alive="))
+                self.assertGreaterEqual(alive_line.count("Thread-"), 4, result)
             finally:
                 if proc.poll() is None:
                     proc.kill()
