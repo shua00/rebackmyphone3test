@@ -97,6 +97,15 @@ public class TrackingServiceCommandRecoveryTest {
         assertFalse(service.getSharedPreferences("device_finder_prefs", 0)
                 .getBoolean("enable_cloud_log", false));
         restarted.destroy();
+
+        ServiceController<TrackingService> afterSecondRestart =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService secondRestartService = afterSecondRestart.get();
+        parsePending(secondRestartService, commandId, "set_cloud_log", "1");
+        assertEquals("uncertain", feedbackStatus(secondRestartService, commandId));
+        assertFalse(secondRestartService.getSharedPreferences("device_finder_prefs", 0)
+                .getBoolean("enable_cloud_log", false));
+        afterSecondRestart.destroy();
     }
 
     @Test
@@ -128,5 +137,14 @@ public class TrackingServiceCommandRecoveryTest {
         assertEquals(1, service.chatInboxCalls);
         assertEquals("accepted", feedbackStatus(service, commandId));
         restarted.destroy();
+
+        ServiceController<CountingChatService> afterSecondRestart =
+                Robolectric.buildService(CountingChatService.class).create();
+        CountingChatService secondRestartService = afterSecondRestart.get();
+        parsePending(secondRestartService, commandId, "chat_msg", fallback.toString());
+        assertEquals("accepted", feedbackStatus(secondRestartService, commandId));
+        assertEquals("persisted accepted feedback must suppress replay after another restart",
+                0, secondRestartService.chatInboxCalls);
+        afterSecondRestart.destroy();
     }
 }
