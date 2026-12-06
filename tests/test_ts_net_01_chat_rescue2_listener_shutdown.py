@@ -48,16 +48,21 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             env["TS_NET_TMP"] = tmp
             env["TS_NET_TCP"] = str(ports[0])
             env["TS_NET_UDP"] = str(ports[1])
-            proc = subprocess.Popen(
-                [sys.executable, "-u", "-c", textwrap.dedent(script)],
-                cwd=tmp, env=env, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            try:
-                self.assertTrue(self._wait(lambda: not self._can_bind(ports[0], socket.SOCK_STREAM)),
-                                "HTTP listener did not bind")
-                self.assertTrue(self._wait(lambda: not self._can_bind(ports[1], socket.SOCK_DGRAM)),
-                                "UDP listener did not bind")
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", textwrap.dedent(script)],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                try:
+                    http_ready = self._wait(lambda: not self._can_bind(ports[0], socket.SOCK_STREAM))
+                    self.assertTrue(http_ready,
+                                    "HTTP listener did not bind; child_exit=%r log=%s" %
+                                    (proc.poll(), log_path.read_text(encoding="utf-8", errors="replace")))
+                    udp_ready = self._wait(lambda: not self._can_bind(ports[1], socket.SOCK_DGRAM))
+                    self.assertTrue(udp_ready,
+                                    "UDP listener did not bind; child_exit=%r log=%s" %
+                                    (proc.poll(), log_path.read_text(encoding="utf-8", errors="replace")))
                 if signal_number is not None:
                     proc.send_signal(signal_number)
                 code = proc.wait(timeout=8)
@@ -66,10 +71,10 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                                 "HTTP port remained bound after process exit")
                 self.assertTrue(self._wait(lambda: self._can_bind(ports[1], socket.SOCK_DGRAM)),
                                 "UDP port remained bound after process exit")
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=5)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
 
     def test_chat_real_http_and_udp_listeners_exit_on_sigint_process_shutdown(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
