@@ -1076,4 +1076,183 @@ public class TrackingServicePeerChallengeHandlerTest {
         }
     }
 
+
+    @Test
+    public void authenticatedAcksQueuedOnCurrentListenerAreDroppedAfterSamePathRebind()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        DatagramSocket oldSocket = null;
+        DatagramSocket replacementSocket = null;
+        LanPathResourceOwner oldOwner = null;
+        LanPathResourceOwner replacementOwner = null;
+        LanChatListenerRuntime.Lease oldLease = null;
+        LanChatListenerRuntime.Lease replacementLease = null;
+        CountDownLatch blockerEntered = new CountDownLatch(1);
+        CountDownLatch releaseBlocker = new CountDownLatch(1);
+        String peerId = "ack-queue-revoke-peer";
+        String fragmentMessageId = "ack-queue-fragment-" + System.nanoTime();
+        String finalMessageId = "ack-queue-final-" + System.nanoTime();
+        try {
+            Thread startup = (Thread) value(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanPathLifecycle lifecycle =
+                    (LanPathLifecycle) value(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+            LanChatPathRegistry registry =
+                    (LanChatPathRegistry) value(service, "lanChatPathRegistry");
+            LanDispatchGate gate = (LanDispatchGate) value(service, "lanDispatchGate");
+            LanChatStore store = (LanChatStore) value(service, "lanChatStore");
+            assertNotNull(store);
+            store.getWritableDatabase();
+
+            LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
+                    "ack-queue-revoke-same-path",
+                    (Inet4Address) InetAddress.getByName("192.168.52.2"),
+                    24,
+                    (Inet4Address) InetAddress.getByName("192.168.52.255"));
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion version = lifecycle.versionFor(path.identity());
+            assertNotNull(version);
+            String fingerprint = path.diagnosticFingerprint();
+            oldOwner = new LanPathResourceOwner(version, lifecycle);
+            oldSocket = new DatagramSocket(null);
+            oldSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            oldLease = runtime.register(fingerprint, oldSocket, version, oldOwner);
+            LanChatDispatchContext oldContext = LanChatDispatchContext.capture(
+                    runtime, oldSocket, fingerprint, oldLease.generation);
+            assertNotNull(oldContext);
+            assertTrue(oldContext.isCurrent());
+
+            InetAddress peerAddress = InetAddress.getByName("192.168.52.30");
+            int peerPort = 8888;
+            InetSocketAddress peerEndpoint = new InetSocketAddress(peerAddress, peerPort);
+            long now = System.currentTimeMillis();
+            long expiresAt = now + 120_000L;
+            assertNotNull(registry.recordVerifiedPeer(peerId, fingerprint, peerEndpoint,
+                    now, expiresAt, oldSocket, oldLease.generation));
+
+            Method getPeerId = TrackingService.class.getDeclaredMethod("getUniqueDeviceId");
+            getPeerId.setAccessible(true);
+            String localPeerId = (String) getPeerId.invoke(service);
+            Map<String, InetSocketAddress> routes =
+                    Collections.singletonMap(peerId, peerEndpoint);
+            assertTrue(store.enqueueWithRecipientSnapshot(fragmentMessageId, localPeerId,
+                    "fragment ACK queue race", now, routes));
+            assertTrue(store.initializeTargetFragmentProgress(fragmentMessageId, peerId, 2));
+            assertTrue(store.enqueueWithRecipientSnapshot(finalMessageId, localPeerId,
+                    "final ACK queue race", now + 1L, routes));
+            assertEquals("both ACK targets must exist before ingress",
+                    1, store.loadTargets(fragmentMessageId).size());
+            assertEquals(1, store.loadTargets(finalMessageId).size());
+
+            java.util.concurrent.ThreadPoolExecutor ackExecutor =
+                    (java.util.concurrent.ThreadPoolExecutor) value(service, "lanChatAckExecutor");
+            ackExecutor.execute(() -> {
+                blockerEntered.countDown();
+                try {
+                    releaseBlocker.await(10L, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue("ACK executor blocker must start",
+                    blockerEntered.await(3L, TimeUnit.SECONDS));
+
+            Field secretField = TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+            JSONObject fragmentAck = LanP2pProtocol.create(
+                    "chat.fragment.ack", peerId, "android", "android-main");
+            fragmentAck.put("message_id", fragmentMessageId);
+            fragmentAck.put("target_peer_id", localPeerId);
+            fragmentAck.put("fragment_index", 0);
+            fragmentAck.put("status", "received");
+            byte[] fragmentBytes = LanP2pProtocol.encode(fragmentAck, secret);
+            DatagramPacket fragmentPacket = new DatagramPacket(fragmentBytes,
+                    fragmentBytes.length, peerAddress, peerPort);
+
+            JSONObject finalAck = LanP2pProtocol.create(
+                    "chat.ack", peerId, "android", "android-main");
+            finalAck.put("message_id", finalMessageId);
+            finalAck.put("target_peer_id", localPeerId);
+            finalAck.put("status", "stored");
+            byte[] finalBytes = LanP2pProtocol.encode(finalAck, secret);
+            DatagramPacket finalPacket = new DatagramPacket(finalBytes,
+                    finalBytes.length, peerAddress, peerPort);
+
+            service.handleSecondaryLanRealtimePacket(
+                    oldSocket, fragmentPacket, SystemClock.elapsedRealtime(), oldContext);
+            service.handleSecondaryLanRealtimePacket(
+                    oldSocket, finalPacket, SystemClock.elapsedRealtime(), oldContext);
+            assertEquals("both authenticated ACKs must be admitted to the blocked production queue",
+                    2, ackExecutor.getQueue().size());
+            assertEquals("fragment ACK must not be persisted while worker is blocked", "00",
+                    store.loadTargetFragmentAckBitmap(fragmentMessageId, peerId));
+            assertFalse("final ACK must not be persisted while worker is blocked",
+                    store.isTargetAcked(finalMessageId, peerId));
+
+            final LanPathResourceOwner retiringOwner = oldOwner;
+            final LanChatListenerRuntime.Lease retiringLease = oldLease;
+            gate.withPathWrite(path.identity(), () -> {
+                assertTrue(retiringOwner.revoke());
+                assertTrue(runtime.remove(retiringLease));
+            });
+            assertFalse("old ingress context must be revoked after successful receive/admission",
+                    oldContext.isCurrent());
+
+            replacementOwner = new LanPathResourceOwner(version, lifecycle);
+            replacementSocket = new DatagramSocket(null);
+            replacementSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            replacementLease = runtime.register(
+                    fingerprint, replacementSocket, version, replacementOwner);
+            LanChatDispatchContext replacementContext = LanChatDispatchContext.capture(
+                    runtime, replacementSocket, fingerprint, replacementLease.generation);
+            assertNotNull("same Path Generation must accept a replacement Listener", replacementContext);
+            assertTrue(replacementContext.isCurrent());
+            assertEquals("replacement keeps the same logical Path Generation",
+                    oldLease.generation, replacementLease.generation);
+            assertNotNull(registry.recordVerifiedPeer(peerId, fingerprint, peerEndpoint,
+                    System.currentTimeMillis(), expiresAt, replacementSocket,
+                    replacementLease.generation));
+            assertEquals("replacement listener has a fresh verified route binding", 1,
+                    registry.getFreshPeerRouteBindings(
+                            peerId, SystemClock.elapsedRealtime()).size());
+
+            releaseBlocker.countDown();
+            CountDownLatch ackBarrier = new CountDownLatch(1);
+            ackExecutor.execute(ackBarrier::countDown);
+            assertTrue("both real ACK workers must finish before the executor barrier",
+                    ackBarrier.await(5L, TimeUnit.SECONDS));
+
+            assertEquals("current implementation drops the already-received fragment ACK after revoke",
+                    "00", store.loadTargetFragmentAckBitmap(fragmentMessageId, peerId));
+            assertFalse("current implementation drops the already-received final ACK after revoke",
+                    store.isTargetAcked(finalMessageId, peerId));
+            assertTrue("replacement route remains current; the drop is caused by the old ingress Context gate",
+                    replacementContext.isCurrent());
+            assertEquals("same-path replacement does not create a second listener",
+                    1, runtime.unicastListenerCount());
+        } finally {
+            releaseBlocker.countDown();
+            try {
+                if (replacementOwner != null && replacementLease != null) {
+                    gateCleanup(service, replacementOwner, replacementLease);
+                }
+                if (oldOwner != null && oldLease != null) {
+                    gateCleanup(service, oldOwner, oldLease);
+                }
+            } catch (Exception ignored) { }
+            if (replacementSocket != null) replacementSocket.close();
+            if (oldSocket != null) oldSocket.close();
+            controller.destroy();
+        }
+    }
+
 }
