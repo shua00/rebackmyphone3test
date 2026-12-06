@@ -63,14 +63,14 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     self.assertTrue(udp_ready,
                                     "UDP listener did not bind; child_exit=%r log=%s" %
                                     (proc.poll(), log_path.read_text(encoding="utf-8", errors="replace")))
-                if signal_number is not None:
-                    proc.send_signal(signal_number)
-                code = proc.wait(timeout=8)
-                self.assertEqual(0, code, "service subprocess did not exit normally")
-                self.assertTrue(self._wait(lambda: self._can_bind(ports[0], socket.SOCK_STREAM)),
-                                "HTTP port remained bound after process exit")
-                self.assertTrue(self._wait(lambda: self._can_bind(ports[1], socket.SOCK_DGRAM)),
-                                "UDP port remained bound after process exit")
+                    if signal_number is not None:
+                        proc.send_signal(signal_number)
+                    code = proc.wait(timeout=8)
+                    self.assertEqual(0, code, "service subprocess did not exit normally")
+                    self.assertTrue(self._wait(lambda: self._can_bind(ports[0], socket.SOCK_STREAM)),
+                                    "HTTP port remained bound after process exit")
+                    self.assertTrue(self._wait(lambda: self._can_bind(ports[1], socket.SOCK_DGRAM)),
+                                    "UDP port remained bound after process exit")
                 finally:
                     if proc.poll() is None:
                         proc.kill()
