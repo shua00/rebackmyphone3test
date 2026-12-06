@@ -63,6 +63,8 @@ class Server2BindFailureThreadLeakTests(unittest.TestCase):
             try:
                 code = proc.wait(timeout=8)
                 output = proc.stdout.read() if proc.stdout else ""
+                if proc.stdout:
+                    proc.stdout.close()
                 self.assertEqual(0, code, "bind-failure child failed: " + output)
                 result = Path(tmp, "result.txt").read_text(encoding="utf-8")
                 self.assertIn("health", result)
