@@ -485,9 +485,6 @@ finally:
             _run_child(consumer, db_path)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
     def test_server2_chat_feedback_reconciliation_survives_process_restart(self):
         import shutil
@@ -656,3 +653,6 @@ assert target == ("pending",), target
 assert aggregate == ("pending",), aggregate
 """
             _run_child(consumer, isolated_module)
+
+if __name__ == "__main__":
+    unittest.main()
