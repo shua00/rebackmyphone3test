@@ -87,6 +87,72 @@ finally:
 """
             _run_child(consumer, db_path)
 
+
+    def test_attempt_and_ack_ledger_survive_two_process_boundaries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "restart-attempt-ack.sqlite3"
+            producer = r"""
+import sys
+from lan_p2p_core import mark_outgoing_attempt, persist_outgoing_message, record_peer
+db = sys.argv[1]
+assert record_peer(db, "server2.py", "peer-A", "chat.py", "svc-A",
+                   "192.0.2.20", 8888, status="active")
+assert persist_outgoing_message(
+    db, "server2.py", "server-service", "msg-attempt-001",
+    "attempt survives", ["peer-A"], created_at_ms=1700000000000)
+assert mark_outgoing_attempt(
+    db, "msg-attempt-001", "peer-A", "192.0.2.20", 8888)
+"""
+            _run_child(producer, db_path)
+
+            ack_process = r"""
+import sqlite3
+import sys
+from lan_p2p_core import acknowledge_outgoing_message, load_pending_outgoing_for_peer
+db = sys.argv[1]
+conn = sqlite3.connect(db)
+try:
+    row = conn.execute(
+        "SELECT status,attempt_count,last_endpoint FROM lan_outbox_targets "
+        "WHERE message_id=? AND peer_id=?", ("msg-attempt-001", "peer-A")
+    ).fetchone()
+    assert row is not None and row[0] == "sent" and row[1] == 1, row
+    assert row[2] == "192.0.2.20:8888", row
+finally:
+    conn.close()
+# Immediately after restart, persisted backoff prevents an eager duplicate send.
+assert load_pending_outgoing_for_peer(
+    db, "server2.py", "peer-A") == []
+assert acknowledge_outgoing_message(
+    db, "server2.py", "msg-attempt-001", "peer-A")
+"""
+            _run_child(ack_process, db_path)
+
+            verifier = r"""
+import sqlite3
+import sys
+from lan_p2p_core import acknowledge_outgoing_message, load_pending_outgoing_for_peer
+db = sys.argv[1]
+# Duplicate ACK is idempotent after another process has reopened the DB.
+assert acknowledge_outgoing_message(
+    db, "server2.py", "msg-attempt-001", "peer-A")
+assert load_pending_outgoing_for_peer(db, "server2.py", "peer-A") == []
+conn = sqlite3.connect(db)
+try:
+    target = conn.execute(
+        "SELECT status,attempt_count FROM lan_outbox_targets "
+        "WHERE message_id=? AND peer_id=?", ("msg-attempt-001", "peer-A")
+    ).fetchone()
+    aggregate = conn.execute(
+        "SELECT state FROM lan_outbox WHERE message_id=?", ("msg-attempt-001",)
+    ).fetchone()
+    assert target == ("acked", 1), target
+    assert aggregate == ("delivered",), aggregate
+finally:
+    conn.close()
+"""
+            _run_child(verifier, db_path)
+
     def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "uncommitted-outbox.sqlite3"
