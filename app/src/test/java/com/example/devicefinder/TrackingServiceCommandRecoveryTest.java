@@ -9,8 +9,13 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import android.content.SharedPreferences;
+
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -27,6 +32,57 @@ public class TrackingServiceCommandRecoveryTest {
                                         String displayName) {
             chatInboxCalls++;
             return true;
+        }
+    }
+
+
+    public static class FaultInjectingPreferenceService extends TrackingService {
+        static final AtomicInteger cloudLogSideEffects = new AtomicInteger();
+        volatile boolean failFeedbackCommit;
+        volatile boolean crashOnExecutedIdsApply;
+
+        @Override
+        public SharedPreferences getSharedPreferences(String name, int mode) {
+            SharedPreferences delegate = super.getSharedPreferences(name, mode);
+            if (!"device_finder_prefs".equals(name)) return delegate;
+            return (SharedPreferences) Proxy.newProxyInstance(
+                    SharedPreferences.class.getClassLoader(),
+                    new Class<?>[]{SharedPreferences.class},
+                    (proxy, method, args) -> {
+                        if (!"edit".equals(method.getName())) {
+                            return method.invoke(delegate, args);
+                        }
+                        SharedPreferences.Editor editor = delegate.edit();
+                        boolean[] feedbackWrite = {false};
+                        boolean[] executedIdsWrite = {false};
+                        return Proxy.newProxyInstance(
+                                SharedPreferences.Editor.class.getClassLoader(),
+                                new Class<?>[]{SharedPreferences.Editor.class},
+                                (editorProxy, editorMethod, editorArgs) -> {
+                                    if ("putString".equals(editorMethod.getName())
+                                            && editorArgs != null && editorArgs.length >= 2) {
+                                        String key = String.valueOf(editorArgs[0]);
+                                        if ("command_feedback_v1".equals(key)) feedbackWrite[0] = true;
+                                        if ("executed_cmd_ids".equals(key)) executedIdsWrite[0] = true;
+                                    }
+                                    if ("putBoolean".equals(editorMethod.getName())
+                                            && editorArgs != null && editorArgs.length >= 2
+                                            && "enable_cloud_log".equals(String.valueOf(editorArgs[0]))) {
+                                        cloudLogSideEffects.incrementAndGet();
+                                    }
+                                    if ("commit".equals(editorMethod.getName())
+                                            && failFeedbackCommit && feedbackWrite[0]) {
+                                        return false;
+                                    }
+                                    if ("apply".equals(editorMethod.getName())
+                                            && crashOnExecutedIdsApply && executedIdsWrite[0]) {
+                                        crashOnExecutedIdsApply = false;
+                                        throw new AssertionError("simulated process death before executed IDs commit");
+                                    }
+                                    Object result = editorMethod.invoke(editor, editorArgs);
+                                    return result == editor ? editorProxy : result;
+                                });
+                    });
         }
     }
 
@@ -106,6 +162,43 @@ public class TrackingServiceCommandRecoveryTest {
         assertFalse(secondRestartService.getSharedPreferences("device_finder_prefs", 0)
                 .getBoolean("enable_cloud_log", false));
         afterSecondRestart.destroy();
+    }
+
+
+    @Test
+    public void failedExecutingFeedbackCommitCanPermitDuplicateNonChatSideEffectAfterCrash()
+            throws Exception {
+        String commandId = "cmd-commit-failure-001";
+        FaultInjectingPreferenceService.cloudLogSideEffects.set(0);
+        ServiceController<FaultInjectingPreferenceService> first =
+                Robolectric.buildService(FaultInjectingPreferenceService.class).create();
+        FaultInjectingPreferenceService interrupted = first.get();
+        interrupted.failFeedbackCommit = true;
+        interrupted.crashOnExecutedIdsApply = true;
+
+        boolean simulatedCrash = false;
+        try {
+            parsePending(interrupted, commandId, "set_cloud_log", "1");
+        } catch (InvocationTargetException expected) {
+            simulatedCrash = expected.getCause() instanceof AssertionError;
+        }
+        assertTrue("test must stop after side effect but before executedIds persistence",
+                simulatedCrash);
+        assertEquals("first process executed the side effect once", 1,
+                FaultInjectingPreferenceService.cloudLogSideEffects.get());
+        interrupted.failFeedbackCommit = false;
+        interrupted.crashOnExecutedIdsApply = false;
+        first.destroy();
+
+        ServiceController<FaultInjectingPreferenceService> restarted =
+                Robolectric.buildService(FaultInjectingPreferenceService.class).create();
+        FaultInjectingPreferenceService recovered = restarted.get();
+        parsePending(recovered, commandId, "set_cloud_log", "1");
+
+        assertEquals("missing durable executing/accepted feedback permits a second dispatch",
+                2, FaultInjectingPreferenceService.cloudLogSideEffects.get());
+        assertEquals("accepted", feedbackStatus(recovered, commandId));
+        restarted.destroy();
     }
 
     @Test
