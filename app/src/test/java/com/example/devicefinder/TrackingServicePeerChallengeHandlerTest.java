@@ -1300,8 +1300,57 @@ public class TrackingServicePeerChallengeHandlerTest {
                     SystemClock.elapsedRealtime(), replacementContext);
             assertEquals("bad HMAC must not enqueue a durable ACK task",
                     queuedBeforeInvalid, ackExecutor.getQueue().size());
+
             assertFalse("bad HMAC must not persist a final ACK",
                     store.isTargetAcked(invalidMessageId, peerId));
+
+            // Endpoint negative control: a correctly authenticated Peer ID cannot move
+            // ACK state from an address different from the endpoint pinned to this message.
+            String wrongEndpointFragmentId = "ack-queue-wrong-endpoint-fragment-" + System.nanoTime();
+            String wrongEndpointFinalId = "ack-queue-wrong-endpoint-final-" + System.nanoTime();
+            long wrongEndpointNow = System.currentTimeMillis();
+            assertTrue(store.enqueueWithRecipientSnapshot(wrongEndpointFragmentId, localPeerId,
+                    "wrong endpoint fragment ACK", wrongEndpointNow, routes));
+            assertTrue(store.initializeTargetFragmentProgress(wrongEndpointFragmentId, peerId, 2));
+            assertTrue(store.enqueueWithRecipientSnapshot(wrongEndpointFinalId, localPeerId,
+                    "wrong endpoint final ACK", wrongEndpointNow + 1L, routes));
+            InetAddress wrongPeerAddress = InetAddress.getByName("192.168.52.31");
+
+            JSONObject wrongEndpointFragmentAck = LanP2pProtocol.create(
+                    "chat.fragment.ack", peerId, "android", "android-main");
+            wrongEndpointFragmentAck.put("message_id", wrongEndpointFragmentId);
+            wrongEndpointFragmentAck.put("target_peer_id", localPeerId);
+            wrongEndpointFragmentAck.put("fragment_index", 0);
+            wrongEndpointFragmentAck.put("status", "received");
+            byte[] wrongEndpointFragmentBytes =
+                    LanP2pProtocol.encode(wrongEndpointFragmentAck, secret);
+            DatagramPacket wrongEndpointFragmentPacket = new DatagramPacket(
+                    wrongEndpointFragmentBytes, wrongEndpointFragmentBytes.length,
+                    wrongPeerAddress, peerPort);
+
+            JSONObject wrongEndpointFinalAck = LanP2pProtocol.create(
+                    "chat.ack", peerId, "android", "android-main");
+            wrongEndpointFinalAck.put("message_id", wrongEndpointFinalId);
+            wrongEndpointFinalAck.put("target_peer_id", localPeerId);
+            wrongEndpointFinalAck.put("status", "stored");
+            byte[] wrongEndpointFinalBytes =
+                    LanP2pProtocol.encode(wrongEndpointFinalAck, secret);
+            DatagramPacket wrongEndpointFinalPacket = new DatagramPacket(
+                    wrongEndpointFinalBytes, wrongEndpointFinalBytes.length,
+                    wrongPeerAddress, peerPort);
+
+            service.handleSecondaryLanRealtimePacket(replacementSocket,
+                    wrongEndpointFragmentPacket, SystemClock.elapsedRealtime(), replacementContext);
+            service.handleSecondaryLanRealtimePacket(replacementSocket,
+                    wrongEndpointFinalPacket, SystemClock.elapsedRealtime(), replacementContext);
+            CountDownLatch wrongEndpointBarrier = new CountDownLatch(1);
+            ackExecutor.execute(wrongEndpointBarrier::countDown);
+            assertTrue("wrong-endpoint ACK handlers must finish before the barrier",
+                    wrongEndpointBarrier.await(5L, TimeUnit.SECONDS));
+            assertEquals("wrong endpoint must not change the Fragment ACK bitmap", "00",
+                    store.loadTargetFragmentAckBitmap(wrongEndpointFragmentId, peerId));
+            assertFalse("wrong endpoint must not persist a final Chat ACK",
+                    store.isTargetAcked(wrongEndpointFinalId, peerId));
         } finally {
             releaseBlocker.countDown();
             try {
