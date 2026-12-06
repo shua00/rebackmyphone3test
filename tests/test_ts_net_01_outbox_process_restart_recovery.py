@@ -378,6 +378,86 @@ assert aggregate == ("delivered",), aggregate
 """
             _run_child(script, isolated_server_module)
 
+
+    def test_server2_inbox_claim_and_history_survive_abrupt_process_restart(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            isolated_module = temp_root / "server2_inbox_restart_probe.py"
+            shutil.copyfile(ROOT / "server2.py", isolated_module)
+            producer = r"""
+import importlib.util
+import os
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("server2_inbox_restart_probe", sys.argv[1])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+assert server._claim_chat_message("sender-peer", "server2-inbox-001",
+                                  "server2 durable inbox") is True
+os._exit(23)
+"""
+            _run_child(producer, isolated_module, expected_returncode=23)
+            consumer = r"""
+import importlib.util
+import os
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("server2_inbox_restart_probe", sys.argv[1])
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+rows = [row for row in server._restore_chat_history()
+        if row.get("sender") == "sender-peer"
+        and row.get("content") == "server2 durable inbox"]
+assert len(rows) == 1, rows
+assert server._claim_chat_message("sender-peer", "server2-inbox-001",
+                                  "server2 durable inbox") is False
+assert server._claim_chat_message("sender-peer", "server2-inbox-001",
+                                  "conflicting payload") is None
+assert len(server._restore_chat_history()) == 1
+"""
+            _run_child(consumer, isolated_module)
+
+    def test_rescue2_inbox_claim_and_history_survive_abrupt_process_restart(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            isolated_module = temp_root / "rescue2_inbox_restart_probe.py"
+            shutil.copyfile(ROOT / "rescue2.py", isolated_module)
+            producer = r"""
+import importlib.util
+import os
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("rescue2_inbox_restart_probe", sys.argv[1])
+rescue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rescue)
+assert rescue._claim_chat_message("sender-peer", "rescue2-inbox-001",
+                                  "rescue2 durable inbox") is True
+os._exit(23)
+"""
+            _run_child(producer, isolated_module, expected_returncode=23)
+            consumer = r"""
+import importlib.util
+import os
+import sys
+os.chdir(os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("rescue2_inbox_restart_probe", sys.argv[1])
+rescue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rescue)
+rows = [row for row in rescue._restore_chat_history()
+        if row[1] == "sender-peer" and row[2] == "rescue2 durable inbox"]
+assert len(rows) == 1, rows
+assert rescue._claim_chat_message("sender-peer", "rescue2-inbox-001",
+                                  "rescue2 durable inbox") is False
+assert rescue._claim_chat_message("sender-peer", "rescue2-inbox-001",
+                                  "conflicting payload") is None
+assert len(rescue._restore_chat_history()) == 1
+"""
+            _run_child(consumer, isolated_module)
+
     def test_uncommitted_sqlite_transaction_is_not_recovered_after_process_exit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "uncommitted-outbox.sqlite3"
