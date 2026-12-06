@@ -166,7 +166,7 @@ public class TrackingServiceCommandRecoveryTest {
 
 
     @Test
-    public void failedExecutingFeedbackCommitCanPermitDuplicateNonChatSideEffectAfterCrash()
+    public void failedExecutingFeedbackCommitBlocksNonChatSideEffectAndAllowsLaterRetry()
             throws Exception {
         String commandId = "cmd-commit-failure-001";
         FaultInjectingPreferenceService.cloudLogSideEffects.set(0);
@@ -174,30 +174,25 @@ public class TrackingServiceCommandRecoveryTest {
                 Robolectric.buildService(FaultInjectingPreferenceService.class).create();
         FaultInjectingPreferenceService interrupted = first.get();
         interrupted.failFeedbackCommit = true;
-        interrupted.crashOnExecutedIdsApply = true;
 
-        boolean simulatedCrash = false;
-        try {
-            parsePending(interrupted, commandId, "set_cloud_log", "1");
-        } catch (InvocationTargetException expected) {
-            simulatedCrash = expected.getCause() instanceof AssertionError;
-        }
-        assertTrue("test must stop after side effect but before executedIds persistence",
-                simulatedCrash);
-        assertEquals("first process executed the side effect once", 1,
+        // The executing marker cannot be committed. The non-chat side effect must not start.
+        parsePending(interrupted, commandId, "set_cloud_log", "1");
+        assertEquals("failed feedback commit must block the side effect", 0,
                 FaultInjectingPreferenceService.cloudLogSideEffects.get());
+        assertEquals("", feedbackStatus(interrupted, commandId));
+        assertFalse(executedIds(interrupted).contains(commandId));
         interrupted.failFeedbackCommit = false;
-        interrupted.crashOnExecutedIdsApply = false;
         first.destroy();
 
+        // Once durable feedback storage works again, the still-pending command may execute.
         ServiceController<FaultInjectingPreferenceService> restarted =
                 Robolectric.buildService(FaultInjectingPreferenceService.class).create();
         FaultInjectingPreferenceService recovered = restarted.get();
         parsePending(recovered, commandId, "set_cloud_log", "1");
 
-        assertEquals("missing durable executing/accepted feedback permits a second dispatch",
-                2, FaultInjectingPreferenceService.cloudLogSideEffects.get());
+        assertEquals(1, FaultInjectingPreferenceService.cloudLogSideEffects.get());
         assertEquals("accepted", feedbackStatus(recovered, commandId));
+        assertTrue(executedIds(recovered).contains(commandId));
         restarted.destroy();
     }
 
