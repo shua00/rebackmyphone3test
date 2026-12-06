@@ -144,15 +144,20 @@ class LanChatIngressOwnershipContractTests(unittest.TestCase):
             "private boolean isCurrentLanChatIngress(",
         )
         self.assertIn(
+            "captureAckIngressReceipt(\n"
+            "                            messageId, senderId, sourceAddress, sourcePort, ingressContext,",
+            method,
+        )
+        self.assertIn(
             "processAuthenticatedLanChatAck(\n"
             "                            messageId, senderId, sourceAddress, sourcePort, store,\n"
-            "                            ingressContext, packetReceivedAtElapsedMs, true)",
+            "                            ingressContext, packetReceivedAtElapsedMs, true, ackReceipt)",
             method,
         )
         self.assertIn(
             "processAuthenticatedLanChatFragmentAck(\n"
             "                            messageId, senderId, sourceAddress, sourcePort, fragmentIndex,\n"
-            "                            store, ingressContext, packetReceivedAtElapsedMs, true)",
+            "                            store, ingressContext, packetReceivedAtElapsedMs, true, ackReceipt)",
             method,
         )
 
