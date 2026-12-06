@@ -105,8 +105,8 @@ import sqlite3
 import sys
 db = sqlite3.connect(sys.argv[1])
 try:
-    rows = db.execute("SELECT name FROM sqlite_master WHERE type='table' "
-                      "AND name='transient_work'").fetchall()
+    rows = db.execute("SELECT payload FROM transient_work WHERE id=?",
+                      ("not-committed",)).fetchall()
     assert rows == [], rows
 finally:
     db.close()
