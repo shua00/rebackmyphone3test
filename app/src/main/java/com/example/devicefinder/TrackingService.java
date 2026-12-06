@@ -468,6 +468,8 @@ public class TrackingService extends Service implements LocationListener {
     // At most one rejection diagnostic per live nonce; removed with the challenge lifecycle.
     private final java.util.concurrent.ConcurrentHashMap<String, Boolean> pendingPeerChallengeRejectionLogged =
             new java.util.concurrent.ConcurrentHashMap<>();
+    // Receipt capture is intentionally on the authenticated ingress thread; workers never
+    // reconstruct provenance from a replacement Listener or a peer-wide compatibility cache.
     /**
      * Immutable proof that an ACK was authenticated and matched the exact live route
      * while it was received. It authorizes only message-scoped durable ACK mutation;
