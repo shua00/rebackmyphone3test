@@ -32,10 +32,13 @@ class Server2BindFailureThreadLeakTests(unittest.TestCase):
                 release = threading.Event()
                 entered = set()
                 lock = threading.Lock()
+                all_workers_entered = threading.Event()
 
                 def blocked(name):
                     with lock:
                         entered.add(name)
+                        if len(entered) == 4:
+                            all_workers_entered.set()
                         Path(os.environ["TS_NET_TMP"], "entered.txt").write_text(
                             ",".join(sorted(entered)), encoding="utf-8")
                     release.wait(20)
@@ -44,6 +47,15 @@ class Server2BindFailureThreadLeakTests(unittest.TestCase):
                 server2.udp_listener = lambda: blocked("udp")
                 server2.offline_detector = lambda: blocked("offline")
                 server2.cmd_cleaner = lambda: blocked("cleaner")
+
+                # Keep the real HTTPServer bind, but do not attempt it until
+                # all four real startup thread slots have entered their probes.
+                real_http_server = server2.HTTPServer
+                def gated_http_server(*args, **kwargs):
+                    if not all_workers_entered.wait(5):
+                        raise RuntimeError("startup workers did not all enter")
+                    return real_http_server(*args, **kwargs)
+                server2.HTTPServer = gated_http_server
 
                 result = server2.start_server()
                 alive = sorted(t.name for t in threading.enumerate()
