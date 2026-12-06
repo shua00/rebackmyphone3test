@@ -48,14 +48,16 @@ class Server2BindFailureThreadLeakTests(unittest.TestCase):
                 server2.offline_detector = lambda: blocked("offline")
                 server2.cmd_cleaner = lambda: blocked("cleaner")
 
-                # Keep the real HTTPServer bind, but do not attempt it until
-                # all four real startup thread slots have entered their probes.
-                real_http_server = server2.HTTPServer
-                def gated_http_server(*args, **kwargs):
-                    if not all_workers_entered.wait(5):
-                        raise RuntimeError("startup workers did not all enter")
-                    return real_http_server(*args, **kwargs)
-                server2.HTTPServer = gated_http_server
+                # Preserve the real TCP socket and bind, but gate its creation
+                # until all four startup thread slots have entered their probes.
+                real_socket = socket.socket
+                def gated_socket(*args, **kwargs):
+                    if (args and args[0] == socket.AF_INET
+                            and len(args) > 1 and args[1] == socket.SOCK_STREAM):
+                        if not all_workers_entered.wait(5):
+                            raise RuntimeError("startup workers did not all enter")
+                    return real_socket(*args, **kwargs)
+                server2.socket.socket = gated_socket
 
                 result = server2.start_server()
                 alive = sorted(t.name for t in threading.enumerate()
