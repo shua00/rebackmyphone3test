@@ -1266,7 +1266,7 @@ def process_command_feedback(dev_id, feedback_items):
                     (command_id, dev_id)
                 ).fetchone()
                 if saved and saved[0] in ("accepted", "succeeded"):
-                    persisted_chat_acks.append(envelope)
+                    persisted_chat_acks.append((command_id, envelope))
         finally:
             conn.close()
 
