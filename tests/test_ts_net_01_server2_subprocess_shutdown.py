@@ -79,7 +79,7 @@ class Server2SubprocessShutdownTests(unittest.TestCase):
                 cwd=tmp,
                 env=env,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
             )
             clients = []
             try:
