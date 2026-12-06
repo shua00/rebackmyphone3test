@@ -113,8 +113,14 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             rescue2.directed_broadcast_addresses = lambda paths: ()
             rescue2.enumerate_ipv4_paths = lambda: ()
             rescue2.get_subnet_broadcast = lambda: None
+            import time
             threading.Thread(target=rescue2.start_log_receiver, daemon=True).start()
             threading.Thread(target=rescue2.udp_listener, daemon=True).start()
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
+                time.sleep(0.02)
+            if not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
+                raise RuntimeError("rescue2 listeners failed to become ready")
             builtins.input = lambda prompt="": "0"
             rescue2.main()
         """
