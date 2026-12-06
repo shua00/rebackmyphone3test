@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run_child(script, db_path):
+def _run_child(script, db_path, expected_returncode=0):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
     completed = subprocess.run(
@@ -27,7 +27,7 @@ def _run_child(script, db_path):
         capture_output=True,
         timeout=15,
     )
-    if completed.returncode != 0:
+    if completed.returncode != expected_returncode:
         raise AssertionError(
             "child process failed\nstdout:\n{}\nstderr:\n{}".format(
                 completed.stdout, completed.stderr
@@ -52,8 +52,10 @@ assert persist_outgoing_message(
 assert persist_outgoing_message(
     db, "chat.py", "chat-service", "msg-restart-001",
     "durable body", ["peer-A", "peer-B"], created_at_ms=1700000000000)
+import os
+os._exit(23)
 """
-            _run_child(producer, db_path)
+            _run_child(producer, db_path, expected_returncode=23)
 
             # A distinct interpreter represents a restarted service process.
             consumer = r"""
@@ -171,8 +173,10 @@ spec.loader.exec_module(chat)
 claim = chat._claim_chat_message("sender-peer", "msg-inbox-restart-001",
                                  "inbox durable body")
 assert claim is True, claim
+import os
+os._exit(23)
 """
-            _run_child(producer, isolated_chat_module)
+            _run_child(producer, isolated_chat_module, expected_returncode=23)
 
             # Importing the isolated production module in a new interpreter
             # reopens its same on-disk SQLite file and rebuilds CHAT_MESSAGES.
@@ -219,8 +223,10 @@ assert server.enqueue_command(
 queued = server.get_pending_commands("device-restart-01")
 assert len(queued) == 1, queued
 assert queued[0]["payload"] == {"message": "persisted command"}, queued
+import os
+os._exit(23)
 """
-            _run_child(producer, isolated_server_module)
+            _run_child(producer, isolated_server_module, expected_returncode=23)
 
             consumer = r"""
 import importlib.util
