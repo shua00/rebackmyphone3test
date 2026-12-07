@@ -445,7 +445,8 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertIn("if UDP_LISTENER_SOCKET is udp_sock:", listener)
         self.assertIn("udp_sock.close()", listener)
 
-        main = source[source.index("if __name__ == '__main__':"):]
+        main_start = source.index("def _run_service():")
+        main = source[main_start:source.index("\n\nif __name__ == '__main__':", main_start)]
         proxy = main.index("if PROXY_MODE:")
         standalone = main.index("else:", proxy)
         proxy_branch = main[proxy:standalone]
@@ -4092,7 +4093,7 @@ class LanP2PCoreTests(unittest.TestCase):
             self.assertIn("finally:", supervisor, filename)
             self.assertIn("_V2_RECOVERY_WORKER_STARTED = False", supervisor, filename)
             if filename == "chat.py":
-                self.assertIn("_PROCESS_SHUTDOWN_EVENT.wait(1.0)", supervisor, filename)
+                self.assertIn("shutdown_event.wait(1.0)", supervisor, filename)
             else:
                 self.assertIn("time.sleep(1.0)", supervisor, filename)
 
