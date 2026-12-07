@@ -440,8 +440,8 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertIn("udp_sock.bind(('0.0.0.0', UDP_PORT))", listener)
         self.assertLess(listener.index("udp_sock.bind("),
                         listener.index("_start_v2_recovery_retry_worker()"))
-        self.assertIn("time.sleep(10)", listener)
-        self.assertIn("time.sleep(5)", listener)
+        self.assertIn("_PROCESS_SHUTDOWN_EVENT.wait(10)", listener)
+        self.assertIn("_PROCESS_SHUTDOWN_EVENT.wait(5)", listener)
         self.assertIn("if UDP_LISTENER_SOCKET is udp_sock:", listener)
         self.assertIn("udp_sock.close()", listener)
 
@@ -4091,7 +4091,10 @@ class LanP2PCoreTests(unittest.TestCase):
             self.assertIn("except Exception as exc:", supervisor, filename)
             self.assertIn("finally:", supervisor, filename)
             self.assertIn("_V2_RECOVERY_WORKER_STARTED = False", supervisor, filename)
-            self.assertIn("time.sleep(1.0)", supervisor, filename)
+            if filename == "chat.py":
+                self.assertIn("_PROCESS_SHUTDOWN_EVENT.wait(1.0)", supervisor, filename)
+            else:
+                self.assertIn("time.sleep(1.0)", supervisor, filename)
 
 
 class AndroidLanNetworkScopeTests(unittest.TestCase):
@@ -8693,6 +8696,10 @@ if mode in ("send", "generation", "challenge-generation", "fragment-generation",
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
+    if kind == "chat.py":
+        # chat.py now uses an interruptible Event wait for Listener backoff;
+        # route the deterministic barrier through that same wait seam.
+        m._PROCESS_SHUTDOWN_EVENT.wait = controlled_sleep
 if mode in ("race", "generation"):
     original_claim = m._claim_chat_message
     def blocked_claim(*a, **k):
