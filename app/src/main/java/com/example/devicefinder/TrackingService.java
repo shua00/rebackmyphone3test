@@ -4983,7 +4983,7 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     /** Process-scoped, bounded retry owner. It uses the main Looper, never a new thread. */
-    private static final class NetworkCallbackCleanupOwner {
+    static final class NetworkCallbackCleanupOwner {
         private static final Object LOCK = new Object();
         private static final ArrayList<PendingCleanup> PENDING = new ArrayList<>();
         private static final Handler HANDLER = new Handler(Looper.getMainLooper());
