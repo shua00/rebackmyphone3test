@@ -57,9 +57,10 @@ import signal
 import ipaddress
 from urllib.parse import urlparse, parse_qs
 # ★ 新增ThreadPoolExecutor 补丁： 2026-11-05 13:50
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from lan_p2p_network_paths import enumerate_ipv4_paths, directed_broadcast_addresses
 
+from lan_p2p_core import ProcessShutdownCoordinator
 from lan_p2p_core import LanP2PStorageError, assemble_chat_fragments, store_incoming_chat_fragment, load_incoming_chat_fragments, record_outgoing_fragment_ack, load_outgoing_fragment_targets_for_peer, send_outgoing_fragment_window, build_authenticated_chat_fragment_packets, send_discovery_fragment_window, build_chat_discovery_destinations, load_outgoing_message, MAX_PEER_ID_BYTES, max_peer_id_budget_probe, load_stable_peer_id, record_peer, decode_packet, encode_packet, persist_outgoing_message, acknowledge_outgoing_message, load_pending_outgoing_for_peer, mark_outgoing_attempt, send_outgoing_packet, BoundedPacketDispatcher, peer_endpoint_matches, outgoing_ack_endpoint_matches, list_known_peer_snapshot, encode_chat_http_fallback_payload, decode_chat_http_fallback_payload, send_startup_peer_beacon, complete_peer_challenge, send_directed_peer_challenge, validate_incoming_message_claim, is_outgoing_discovery_pending, send_outbox_to_active_peers, send_broadcast_packet_with_retries, send_discovery_broadcast_with_retries, begin_outgoing_discovery_window, ensure_outbox_retry_schema, prepare_outgoing_peer_recovery, next_peer_recovery_eligible_at_ms, list_due_outgoing_peers, packet_service_identity_matches
 UDP_LISTEN_PORT = 8887  # server2 独立监听端口；发往 Android 的指令仍使用 8888
 PEER_NODE_ID = load_stable_peer_id(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_dedup.sqlite3"), "server2")
@@ -171,6 +172,7 @@ CLEAN_OFFLINE_THRESHOLD_MS = 2 * 3600 * 1000    # "清理全部离线设备"阈�
 MANAGE_OFFLINE_THRESHOLD_S = CLEAN_OFFLINE_THRESHOLD_MS // 1000  # 设备管理统一离线阈值：2 小时
 
 PORT = 8080
+HEALTH_PORT = 8081
 # ★ 2026-11-20 [P0] HTTP 请求边界：请求头与请求体分别限额，避免慢速/超大请求长期占用 worker。
 HTTP_MAX_HEADER_BYTES = 64 * 1024
 HTTP_MAX_BODY_BYTES = 32 * 1024 * 1024  # 媒体上传仍可用，统一上限 32MB
@@ -279,6 +281,31 @@ CHAT_DEDUP_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_d
 CHAT_DEDUP_LOCK = threading.Lock()
 UDP_LISTENER_SOCKET = None
 
+# Process-level ownership. Listener rebinds must never close the process dispatcher.
+_PROCESS_SHUTDOWN_EVENT = threading.Event()
+_PROCESS_SHUTDOWN_COORDINATOR = None
+_SERVER_MAIN_SOCKET = None
+_SERVER_HEALTH_SOCKET = None
+_SERVER_EXECUTOR = None
+_SERVER_THREAD_HANDLES = {}
+_SERVER_ACTIVE_CONNECTIONS = set()
+_SERVER_FUTURES = set()
+_SERVER_CONNECTION_LOCK = threading.RLock()
+_SERVER_SEND_LOCK = threading.RLock()
+_SERVER_SENDS_ALLOWED = True
+_SERVER_SHUTDOWN_DIAGNOSTICS = {}
+_BOUNDED_SEM = None
+_V2_RECOVERY_WORKER_THREAD = None
+
+
+def _server_send_call(callback, *args, **kwargs):
+    """Serialize process-owned UDP sends against shutdown send revocation."""
+    with _SERVER_SEND_LOCK:
+        if not _SERVER_SENDS_ALLOWED or _PROCESS_SHUTDOWN_EVENT.is_set():
+            return 0
+        return callback(*args, **kwargs)
+
+
 _ACTIVE_PEER_DISCOVERY_LOCK = threading.Lock()
 _LAST_ACTIVE_PEER_DISCOVERY_AT = 0.0
 _ACTIVE_PEER_DISCOVERY_COOLDOWN_S = 5.0
@@ -304,9 +331,10 @@ def request_active_peer_discovery():
         addresses = directed_broadcast_addresses(enumerate_ipv4_paths())
         if not addresses:
             addresses = ("255.255.255.255",)
-        sent = send_startup_peer_beacon(
-            sock, PEER_NODE_ID, "server2", PEER_NODE_ID, RESCUE_SECRET,
-            UDP_LISTEN_PORT, [8888, 8889, 8890], addresses,
+        sent = _server_send_call(
+            send_startup_peer_beacon, sock, PEER_NODE_ID, "server2",
+            PEER_NODE_ID, RESCUE_SECRET, UDP_LISTEN_PORT,
+            [8888, 8889, 8890], addresses,
             db_path=CHAT_DEDUP_DB, receiver_scope="server2")
         _LAST_ACTIVE_PEER_DISCOVERY_AT = now
         return {"status": "ok" if sent else "unavailable", "sent": sent}
@@ -1407,28 +1435,17 @@ def remove_command_by_id(dev_id, cmd_id):
 _load_pending_commands()
 
 
+
 def cmd_cleaner():
-    """
-    终极最优版定时清理器。
-    内存与数据库函数各自内聚加锁，外部 0 锁重叠，彻底免疫多线程 AB-BA 环路死锁。
-    2026-11-19 21:48
-    """
-    while True:
+    """Run hourly cleanup without making the one-hour sleep uninterruptible."""
+    while not _PROCESS_SHUTDOWN_EVENT.wait(3600):
         try:
-            time.sleep(3600)  # 每小时执行一次
-            
-            # 1. 纯内存队列剔除（内部自带 _cmd_lock 极短锁，执行时间微秒级，安全）
             cleanup_expired_commands()
-            
-            # 2. 数据库安全阶段清理（内部内聚 db_write_lock，不产生外面重复包裹的死锁硬伤）
             cleanup_old_reports()
-            
-        except Exception as e:
+        except Exception as exc:
             with print_lock:
-                print(f"⚠️ 清理异常: {e}")
+                print(f"⚠️ 清理异常: {exc}")
 
-
-# ==================== UDP 监听 ====================
 
 def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
     """Replay due durable rows; verified peer recovery is throttled and finite."""
@@ -1496,14 +1513,16 @@ def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
                     continue
             try:
                 if long_message:
-                    send_outgoing_fragment_window(
+                    _server_send_call(
+                        send_outgoing_fragment_window,
                         sock, CHAT_DEDUP_DB, "server2", pending["message_id"], peer_id,
                         pending["body"], pending["created_at_ms"],
                         (pending["endpoint_ip"], target_port), PEER_NODE_ID, "server2",
                         PEER_NODE_ID, RESCUE_SECRET, send_lock=UDP_CHAT_SEND_LOCK,
                         display_name="Web_Console", mark_attempt=True, allow_fast_retry=False)
                 else:
-                    send_outgoing_packet(
+                    _server_send_call(
+                        send_outgoing_packet,
                         sock, raw, (pending["endpoint_ip"], target_port),
                         CHAT_DEDUP_DB, "server2", pending["message_id"], peer_id,
                         send_lock=UDP_CHAT_SEND_LOCK)
@@ -1540,7 +1559,8 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
         if not endpoint_ip or endpoint_port not in (8887, 8888, 8889, 8890):
             continue
         try:
-            send_outgoing_fragment_window(
+            _server_send_call(
+                send_outgoing_fragment_window,
                 sock, CHAT_DEDUP_DB, "server2", row["message_id"], peer_id,
                 row["body"], row["created_at_ms"], (endpoint_ip, endpoint_port),
                 PEER_NODE_ID, "server2", PEER_NODE_ID, RESCUE_SECRET,
@@ -1554,9 +1574,11 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
 def _retry_deferred_v2_peer_recoveries():
     """One process-wide worker handles ACK-timeout retries and deferred storage failures."""
     global _V2_RECOVERY_SCHEMA_READY
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.is_set():
         _V2_RECOVERY_WAKE_EVENT.wait(1.0)
         _V2_RECOVERY_WAKE_EVENT.clear()
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            return
         if not _V2_RECOVERY_SCHEMA_READY:
             try:
                 ensure_outbox_retry_schema(CHAT_DEDUP_DB)
@@ -1564,7 +1586,8 @@ def _retry_deferred_v2_peer_recoveries():
             except Exception as exc:
                 with print_lock:
                     print(f"⚠️ server2 LAN retry schema initialization still deferred: {type(exc).__name__}")
-                time.sleep(4)
+                if _PROCESS_SHUTDOWN_EVENT.wait(4):
+                    return
                 continue
         with _V2_RECOVERY_RETRY_LOCK:
             recovery_event_peers = set(_V2_RECOVERY_RETRY_PEERS)
@@ -1629,26 +1652,29 @@ def _retry_deferred_v2_peer_recoveries():
 
 def _run_v2_recovery_retry_worker():
     """Supervise the long-lived retry loop so transient failures do not strand the worker."""
-    global _V2_RECOVERY_WORKER_STARTED
+    global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_WORKER_THREAD
     try:
-        while True:
+        while not _PROCESS_SHUTDOWN_EVENT.is_set():
             try:
                 _retry_deferred_v2_peer_recoveries()
             except Exception as exc:
                 with print_lock:
                     print(f"⚠️ server2 LAN recovery worker recovered from unexpected failure: {type(exc).__name__}")
-            # The retry loop is expected to block forever; a return is treated as
-            # an unexpected exit and restarted after a bounded pause.
-            time.sleep(1.0)
+            if _PROCESS_SHUTDOWN_EVENT.wait(1.0):
+                break
     finally:
-        # BaseException / interpreter shutdown must not leave a stale singleton flag.
         with _V2_RECOVERY_RETRY_LOCK:
             _V2_RECOVERY_WORKER_STARTED = False
+        if _V2_RECOVERY_WORKER_THREAD is threading.current_thread():
+            _V2_RECOVERY_WORKER_THREAD = None
 
 
 def _start_v2_recovery_retry_worker():
     """Start one worker even if schema migration is temporarily locked; it retries migration."""
     global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_SCHEMA_READY
+    global _V2_RECOVERY_WORKER_THREAD
+    if _PROCESS_SHUTDOWN_EVENT.is_set():
+        return
     try:
         ensure_outbox_retry_schema(CHAT_DEDUP_DB)
         _V2_RECOVERY_SCHEMA_READY = True
@@ -1662,12 +1688,14 @@ def _start_v2_recovery_retry_worker():
         _V2_RECOVERY_WORKER_STARTED = True
     worker = threading.Thread(target=_run_v2_recovery_retry_worker, daemon=True,
                                name="lan-v2-recovery-retry")
+    _V2_RECOVERY_WORKER_THREAD = worker
     try:
         worker.start()
     except Exception:
         # A failed Thread.start() must not leave the singleton guard stuck true.
         with _V2_RECOVERY_RETRY_LOCK:
             _V2_RECOVERY_WORKER_STARTED = False
+        _V2_RECOVERY_WORKER_THREAD = None
         raise
 
 
@@ -1875,8 +1903,11 @@ def send_udp_chat_from_listener(command_str, target_ip):
         return 0
     try:
         data = command_str.encode("utf-8")
-        with UDP_CHAT_SEND_LOCK:
-            sock.sendto(data, (target_ip, 8888))
+        with _SERVER_SEND_LOCK:
+            if not _SERVER_SENDS_ALLOWED or _PROCESS_SHUTDOWN_EVENT.is_set():
+                return 0
+            with UDP_CHAT_SEND_LOCK:
+                sock.sendto(data, (target_ip, 8888))
         return 1
     except OSError as e:
         with print_lock:
@@ -1884,7 +1915,7 @@ def send_udp_chat_from_listener(command_str, target_ip):
         return 0
 
 
-def send_server2_v2_chat_from_outbox(command_str, fixed_target_ids):
+def _send_server2_v2_chat_from_outbox_unlocked(command_str, fixed_target_ids):
     """Send persisted server2 chat via the short packet fast path or selective fragments."""
     sock = UDP_LISTENER_SOCKET
     if sock is None or sock.fileno() < 0:
@@ -1951,6 +1982,11 @@ def send_server2_v2_chat_from_outbox(command_str, fixed_target_ids):
         return 0
 
 
+def send_server2_v2_chat_from_outbox(command_str, fixed_target_ids):
+    return _server_send_call(
+        _send_server2_v2_chat_from_outbox_unlocked, command_str, fixed_target_ids)
+
+
 _V2_PACKET_DISPATCHER = BoundedPacketDispatcher(
     _handle_authenticated_v2_packet,
     "server2",
@@ -1958,84 +1994,102 @@ _V2_PACKET_DISPATCHER = BoundedPacketDispatcher(
         "LAN packet handler failed (server2/" + lane + "): " + type(exc).__name__))
 
 
+
 def udp_listener():
+    """Own the UDP socket generation; keep it open until dispatcher drain completes."""
     global UDP_LISTENING, UDP_LISTENER_SOCKET
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.is_set():
         udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        bound = False
         try:
+            udp_sock.settimeout(0.5)
             udp_sock.bind(('0.0.0.0', UDP_LISTEN_PORT))
+            bound = True
             UDP_LISTENER_SOCKET = udp_sock
             _start_v2_recovery_retry_worker()
             UDP_LISTENING = True
-            announced = send_startup_peer_beacon(
+            announced = _server_send_call(
+                send_startup_peer_beacon,
                 udp_sock, PEER_NODE_ID, "server2", PEER_NODE_ID, RESCUE_SECRET,
                 UDP_LISTEN_PORT, [8888, 8889, 8890], ["255.255.255.255"],
                 db_path=CHAT_DEDUP_DB, receiver_scope="server2")
             print(f"🎧 UDP 监听已启动 port={UDP_LISTEN_PORT}，等待局域网对讲机消息...")
             print(f"📡 server2 startup peer beacon sent={announced}")
-            while True:
+            while not _PROCESS_SHUTDOWN_EVENT.is_set():
                 try:
                     data, addr = udp_sock.recvfrom(4096)
-                except Exception as recv_err:
-                    # A failed recvfrom may indicate a closed/broken socket. Leave the
-                    # receive loop so the outer handler/finally closes it and rebinds.
-                    print(f"⚠️ UDP recvfrom 异常，退出当前 socket 并重新绑定: {recv_err}")
-                    raise
-                # Decode/authenticate here; durable handling runs on bounded lanes.
+                except socket.timeout:
+                    continue
+                except OSError as recv_err:
+                    if _PROCESS_SHUTDOWN_EVENT.is_set():
+                        break
+                    raise recv_err
+                if _PROCESS_SHUTDOWN_EVENT.is_set():
+                    break
                 if data[:1] == b"{":
-                    try: envelope = decode_packet(data, RESCUE_SECRET)
-                    except ValueError: envelope = None
+                    try:
+                        envelope = decode_packet(data, RESCUE_SECRET)
+                    except ValueError:
+                        envelope = None
                     if envelope is not None:
                         if not _V2_PACKET_DISPATCHER.submit(envelope, udp_sock, addr):
                             print("⚠️ server2 LAN packet queue full; sender retry required: " + str(envelope.get("type")))
-                        continue
-        except OSError as e:
-            if e.errno in (98, 10048) or "Address already in use" in str(e):
-                print(f"❌ udp 8888 bind 失败: {e}，10s 后重试")
-                try: udp_sock.close()
-                except Exception: pass
-                time.sleep(10)
-                continue
+        except OSError as exc:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                break
+            if exc.errno in (98, 10048) or "Address already in use" in str(exc):
+                print(f"❌ udp {UDP_LISTEN_PORT} bind 失败: {exc}，10s 后重试")
+                retry_seconds = 10.0
             else:
-                print(f"❌ UDP 监听绑定失败: {e}")
-                time.sleep(5)
-                continue
-        except Exception as e:
-            print(f"❌ UDP 监听异常: {e}")
-            time.sleep(5)
-            continue
+                print(f"❌ UDP 监听异常: {exc}")
+                retry_seconds = 5.0
+        except Exception as exc:
+            if not _PROCESS_SHUTDOWN_EVENT.is_set():
+                print(f"❌ UDP 监听异常: {exc}")
+            retry_seconds = 5.0
+        else:
+            retry_seconds = 0.0
         finally:
             UDP_LISTENING = False
             if UDP_LISTENER_SOCKET is udp_sock:
-                UDP_LISTENER_SOCKET = None
-            try: udp_sock.close()
-            except Exception: pass
+                if not _PROCESS_SHUTDOWN_EVENT.is_set():
+                    UDP_LISTENER_SOCKET = None
+                    try:
+                        udp_sock.close()
+                    except OSError:
+                        pass
+                # During process shutdown the coordinator closes this socket only
+                # after the packet dispatcher has drained its accepted work.
+            else:
+                try:
+                    udp_sock.close()
+                except OSError:
+                    pass
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            break
+        if retry_seconds:
+            _PROCESS_SHUTDOWN_EVENT.wait(retry_seconds)
+
 
 
 def offline_detector():
     """
     失联检测：每 5 分钟扫描一次，超过统一可配置阈值未上报告警并排队兜底指令。
-
-    ★ 2026-11-07 修复：
-      1) 死锁：原代码在持有 print_lock 时调用 enqueue_command，后者内部再拿 print_lock，
-         threading.Lock 不可重入 -> 检测线程永久卡死。
-      2) 重复告警：原代码 info 是 dict 快照，info['offline_alerted'] = True 未写回
-         ALL_DEVICES_STATUS，导致每轮扫描重复告警、重复排队。
-      现改为：先在 state_lock 下做快照并释放，处理时单独加锁，并把 offline_alerted 写回全局。
+    The Event wait preserves the original interval while allowing prompt process shutdown.
     """
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.wait(300):
         try:
-            time.sleep(300)
             now = int(datetime.datetime.now().timestamp() * 1000)
             with state_lock:
                 devices_snapshot = [(k, dict(v)) for k, v in ALL_DEVICES_STATUS.items()]
             for dev_id, info in devices_snapshot:
+                if _PROCESS_SHUTDOWN_EVENT.is_set():
+                    return
                 last_seen = info.get('received_at', 0)
                 gap_min = (now - last_seen) // 60000
                 already_alerted = info.get('offline_alerted', False)
-
                 if gap_min * 60 > MANAGE_OFFLINE_THRESHOLD_S and not already_alerted:
                     should_alert = False
                     with state_lock:
@@ -2047,23 +2101,20 @@ def offline_detector():
                         continue
                     with print_lock:
                         print(f"\n🚨 【失联告警】{dev_id} 已 {gap_min // 60} 小时 {gap_min % 60} 分钟未上报！")
-                    # 删除与兜底入队串行化：设备已从列表删除时，不再新建残留指令。
                     queued_a = enqueue_command(dev_id, "force_report", "", require_device=True)
                     queued_b = enqueue_command(dev_id, "restart_udp", "", require_device=True)
                     if queued_a or queued_b:
                         with print_lock:
                             print(f"📋 [兜底] 已为 {dev_id} 排队 force_report 和 restart_udp 指令")
-
                 elif gap_min * 60 <= MANAGE_OFFLINE_THRESHOLD_S and already_alerted:
                     with state_lock:
                         if dev_id in ALL_DEVICES_STATUS:
                             ALL_DEVICES_STATUS[dev_id]['offline_alerted'] = False
                     with print_lock:
                         print(f"\n✅ 【恢复】{dev_id} 已恢复上报")
-        except Exception as e:
+        except Exception as exc:
             with print_lock:
-                print(f"⚠️ 失联检测异常: {e}")
-
+                print(f"⚠️ 失联检测异常: {exc}")
 
 
 def resolve_history_ts(data, now_ms):
@@ -2236,7 +2287,7 @@ def get_subnet_broadcast():
     return "255.255.255.255"
 
 
-def send_udp_broadcast(command_str, target_ip="255.255.255.255"):
+def _send_udp_broadcast_unlocked(command_str, target_ip="255.255.255.255"):
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -2287,6 +2338,11 @@ MIME_BY_EXT = {
     '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.wma': 'audio/x-ms-wma',
     '.html': 'text/html; charset=utf-8', '.h5': 'text/html; charset=utf-8',
 }
+
+
+
+def send_udp_broadcast(command_str, target_ip="255.255.255.255"):
+    return _server_send_call(_send_udp_broadcast_unlocked, command_str, target_ip)
 
 
 def get_media_mime(filename):
@@ -5526,136 +5582,329 @@ fetchDeviceTargets();
 
 
 
+
 def health_server():
-    """独立端口 8081，不受业务线程池影响。"""
-    import socket as _s
-    hs = _s.socket(_s.AF_INET, _s.SOCK_STREAM)
-    hs.setsockopt(_s.SOL_SOCKET, _s.SO_REUSEADDR, 1)
+    """独立健康端口；退出事件可中断 accept，Socket 由本线程最终关闭。"""
+    global _SERVER_HEALTH_SOCKET
+    hs = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    hs.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        hs.bind(('0.0.0.0', 8081))
-    except Exception as e:
+        hs.bind(('0.0.0.0', HEALTH_PORT))
+        hs.listen(16)
+        hs.settimeout(0.5)
+        _SERVER_HEALTH_SOCKET = hs
         with print_lock:
-            print(f"⚠️ health 端口 8081 绑定失败: {e}")
-        return
-    hs.listen(16)
-    with print_lock:
-        print("💚 health 独立端口已启动: http://0.0.0.0:8081/health")
-    while True:
-        conn = None
-        try:
-            conn, _ = hs.accept()
-            conn.settimeout(2.0)
-            try: conn.recv(2048)
-            except Exception: pass
-            db_ok = False
-            db_error = None
+            print(f"💚 health 独立端口已启动: http://0.0.0.0:{HEALTH_PORT}/health")
+        while not _PROCESS_SHUTDOWN_EVENT.is_set():
+            conn = None
             try:
-                db_conn = sqlite3.connect('track_history.db', timeout=1)
-                db_conn.execute("SELECT 1").fetchone()
-                db_conn.close()
-                db_ok = True
-            except Exception as db_exc:
-                db_error = str(db_exc)[:160]
-            ready = bool(db_ok and UDP_LISTENING)
-            health = {"status": "ok" if ready else "degraded", "alive": True,
-                      "ready": ready, "port": 8081,
-                      "db_status": "ok" if db_ok else "error",
-                      "udp_status": "listening" if UDP_LISTENING else "not_listening"}
-            if db_error:
-                health["db_error"] = db_error
-            body = json.dumps(health, ensure_ascii=False).encode('utf-8')
-            status_line = b'HTTP/1.1 200 OK' if ready else b'HTTP/1.1 503 Service Unavailable'
-            conn.sendall(status_line + b'\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: '
-                         + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n' + body)
-        except Exception:
+                conn, _ = hs.accept()
+                conn.settimeout(0.5)
+                try:
+                    conn.recv(2048)
+                except (socket.timeout, OSError):
+                    pass
+                if _PROCESS_SHUTDOWN_EVENT.is_set():
+                    continue
+                db_ok = False
+                db_error = None
+                db_conn = None
+                try:
+                    db_conn = sqlite3.connect('track_history.db', timeout=1)
+                    db_conn.execute("SELECT 1").fetchone()
+                    db_ok = True
+                except Exception as db_exc:
+                    db_error = str(db_exc)[:160]
+                finally:
+                    if db_conn is not None:
+                        db_conn.close()
+                ready = bool(db_ok and UDP_LISTENING)
+                health = {"status": "ok" if ready else "degraded", "alive": True,
+                          "ready": ready, "port": HEALTH_PORT,
+                          "db_status": "ok" if db_ok else "error",
+                          "udp_status": "listening" if UDP_LISTENING else "not_listening"}
+                if db_error:
+                    health["db_error"] = db_error
+                body = json.dumps(health, ensure_ascii=False).encode('utf-8')
+                status_line = b'HTTP/1.1 200 OK' if ready else b'HTTP/1.1 503 Service Unavailable'
+                conn.sendall(status_line + b'\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: '
+                             + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n' + body)
+            except socket.timeout:
+                continue
+            except OSError:
+                if not _PROCESS_SHUTDOWN_EVENT.is_set():
+                    with print_lock:
+                        print("⚠️ health listener socket error; listener will exit")
+                    break
+            except Exception:
+                pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+    except Exception as exc:
+        with print_lock:
+            print(f"⚠️ health 端口 {HEALTH_PORT} 绑定/启动失败: {exc}")
+    finally:
+        try:
+            hs.close()
+        except OSError:
             pass
-        finally:
-            if conn:
-                try: conn.close()
-                except Exception: pass
+        if _SERVER_HEALTH_SOCKET is hs:
+            _SERVER_HEALTH_SOCKET = None
+
 
 
 def start_server():
-    threading.Thread(target=health_server, daemon=True).start()
-    threading.Thread(target=udp_listener, daemon=True).start()
-    threading.Thread(target=offline_detector, daemon=True).start()
-    threading.Thread(target=cmd_cleaner, daemon=True).start()
+    """Start Server2 only after the primary TCP listener is successfully bound."""
+    global _PROCESS_SHUTDOWN_COORDINATOR, _SERVER_MAIN_SOCKET, _SERVER_HEALTH_SOCKET
+    global _SERVER_EXECUTOR, _SERVER_THREAD_HANDLES, _SERVER_ACTIVE_CONNECTIONS
+    global _SERVER_FUTURES, _SERVER_SENDS_ALLOWED, _BOUNDED_SEM
+    global _V2_RECOVERY_WORKER_THREAD, UDP_LISTENER_SOCKET, UDP_LISTENING
 
+    # Bind the primary service socket first. A bind failure must not leave
+    # health/UDP/maintenance workers running in the background.
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try: server.bind(('0.0.0.0', PORT))
-    except Exception as e:
-        print(f"❌ 端口 {PORT} 绑定失败: {e}")
+    try:
+        server.bind(('0.0.0.0', PORT))
+        server.listen(50)
+        server.settimeout(0.5)
+    except Exception as exc:
+        print(f"❌ 端口 {PORT} 绑定失败: {exc}")
+        try:
+            server.close()
+        except OSError:
+            pass
         return
 
-    server.listen(50)
-    with print_lock:
-        print("=" * 50)
-        print(f"[SV] server2.py {BUILD_VERSION} (协议 v{PROTOCOL_VERSION})")
-        print(f"🚀 设备同步服务已启动: http://{get_local_ip()}:{PORT}")
-        print(f"📁 日志上传目录: {os.path.abspath(UPLOAD_LOG_DIR)}")
-        print(f"📁 媒体上传目录: {os.path.abspath(UPLOAD_MEDIA_DIR)}")
-        print(f"🚨 失联检测: 每 5 分钟扫描一次，>{MANAGE_OFFLINE_THRESHOLD_S // 60} 分钟未上报告警")
-        print(f"📋 HTTP 下行队列: TTL={CMD_TTL_SECONDS}s, 上限={CMD_MAX_PER_DEVICE}/设备")
-        if USING_DEFAULT_CREDENTIALS:
-            print("🚨 [安全] 控制面仍在用出厂默认口令。请设 DF_CONTROL_TOKEN=<强口令> 后重启"
-                  "（只影响控制台，不会踩到旧设备）。")
-        elif CONTROL_TOKEN_FROM_ENV:
-            print("🔐 [安全] 控制面已启用独立口令 DF_CONTROL_TOKEN；设备上报口令保持兼容值，旧 APK 不受影响。")
-        else:
-            print("🔐 [安全] 控制面沿用设备口令（未设 DF_CONTROL_TOKEN）。想让控制台单独用强口令，请设 DF_CONTROL_TOKEN。")
-        if not DEVICE_TOKEN_IS_DEFAULT:
-            print("🚨 [兼容告警] 你改动了设备口令/UDP密钥（DF_DEVICE_TOKEN / DF_AUTH_TOKEN / DF_RESCUE_SECRET）："
-                  "未升级的手机会全部 403 且 UDP 信令静默丢弃。现场有存量设备时请取消这些变量后重启。")
-        if CONTROL_IP_ALLOWLIST:
-            print(f"🔒 [安全] /api/control 仅接受来源前缀: {', '.join(CONTROL_IP_ALLOWLIST)}")
-        if not CONTROL_AUTH_ENABLED:
-            print("🚨 [安全] 控制面鉴权已关闭(DF_CONTROL_AUTH=0)：/api/control 任何人可调用，切勿暴露公网。")
-        print(f"🗑️  离线设备清理: 弹窗展示>30分钟未活动, 批量清理阈值={CLEAN_OFFLINE_THRESHOLD_MS // 3600000}小时")
-        try:
-            conn_chk = sqlite3.connect('track_history.db', timeout=5)
-            report_cnt = conn_chk.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
-            dev_cnt = conn_chk.execute("SELECT COUNT(DISTINCT device_id) FROM reports").fetchone()[0]
-            db_size = os.path.getsize('track_history.db') / (1024 * 1024)
-            conn_chk.close()
-            print(f"📊 上报数据库: {report_cnt} 条 / {dev_cnt} 台设备 / {db_size:.1f}MB")
-            print(f"   保留策略: raw_json={REPORTS_KEEP_RAW_DAYS}天, nearby={REPORTS_KEEP_NEARBY_DAYS}天")
-        except Exception:
-            print("📊 上报数据库: 首次启动，等待上报")
-        print("=" * 50)
-
-    # ★★★ 核心补丁：创建最大 15 个工作线程的线程池 2026-11-05 13:50 ★★★ 
-    # 当手机请求过来时，最多同时处理 15 个，超出的会排队，防止内存被瞬间榨干
-    # 有界队列：>50 排队就直接 503，防 fd 泄漏
-    global _BOUNDED_SEM
+    _PROCESS_SHUTDOWN_EVENT.clear()
+    _V2_RECOVERY_WAKE_EVENT.clear()
+    _SERVER_SENDS_ALLOWED = True
+    _SERVER_MAIN_SOCKET = server
+    _SERVER_HEALTH_SOCKET = None
+    _SERVER_EXECUTOR = ThreadPoolExecutor(max_workers=15)
+    _SERVER_THREAD_HANDLES = {}
+    _SERVER_ACTIVE_CONNECTIONS = set()
+    _SERVER_FUTURES = set()
+    _SERVER_SHUTDOWN_DIAGNOSTICS = {}
+    _V2_RECOVERY_WORKER_THREAD = None
+    UDP_LISTENER_SOCKET = None
+    UDP_LISTENING = False
     _BOUNDED_SEM = threading.BoundedSemaphore(50)
-    executor = ThreadPoolExecutor(max_workers=15)
 
-    while True:
-        try:
-            conn, addr = server.accept()
+    def stop_accepting():
+        _PROCESS_SHUTDOWN_EVENT.set()
+        _V2_RECOVERY_WAKE_EVENT.set()
+
+    def revoke_sends():
+        global _SERVER_SENDS_ALLOWED
+        with _SERVER_SEND_LOCK:
+            _SERVER_SENDS_ALLOWED = False
+
+    def close_resources():
+        global _SERVER_MAIN_SOCKET, _SERVER_HEALTH_SOCKET, _SERVER_EXECUTOR
+        global UDP_LISTENER_SOCKET, UDP_LISTENING
+        diagnostics = _SERVER_SHUTDOWN_DIAGNOSTICS
+
+        # Close accepted HTTP sockets first. This interrupts socket-bound
+        # handlers and allows the executor's real work to finish.
+        with _SERVER_CONNECTION_LOCK:
+            active_connections = list(_SERVER_ACTIVE_CONNECTIONS)
+            futures = list(_SERVER_FUTURES)
+        for conn in active_connections:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+        executor = _SERVER_EXECUTOR
+        if executor is not None:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+            done, pending = wait_futures(futures, timeout=2.0)
+            if not pending:
+                executor.shutdown(wait=True, cancel_futures=True)
+            worker_threads = list(getattr(executor, "_threads", ()))
+            diagnostics["http_executor"] = {
+                "futures_total": len(futures),
+                "futures_done": len(done),
+                "futures_pending": len(pending),
+                "workers_alive": [thread.name for thread in worker_threads if thread.is_alive()],
+                "drain_timeout_seconds": 2.0,
+            }
+        _SERVER_EXECUTOR = None
+
+        for name, sock in (("main_tcp", _SERVER_MAIN_SOCKET),
+                           ("health_tcp", _SERVER_HEALTH_SOCKET),
+                           ("udp", UDP_LISTENER_SOCKET)):
+            if sock is not None:
+                try:
+                    sock.close()
+                    diagnostics[name + "_closed"] = True
+                except OSError as exc:
+                    diagnostics[name + "_closed"] = False
+                    diagnostics[name + "_close_error"] = type(exc).__name__
+        _SERVER_MAIN_SOCKET = None
+        _SERVER_HEALTH_SOCKET = None
+        UDP_LISTENER_SOCKET = None
+        UDP_LISTENING = False
+
+        handles = dict(_SERVER_THREAD_HANDLES)
+        if _V2_RECOVERY_WORKER_THREAD is not None:
+            handles["recovery_worker"] = _V2_RECOVERY_WORKER_THREAD
+        join_deadline = time.monotonic() + 2.0
+        thread_states = {}
+        for name, worker in handles.items():
+            remaining = max(0.0, join_deadline - time.monotonic())
+            if worker is not threading.current_thread() and worker.ident is not None:
+                worker.join(timeout=remaining)
+            thread_states[name] = {
+                "alive": worker.is_alive(),
+                "started": worker.ident is not None,
+            }
+        diagnostics["threads"] = thread_states
+        diagnostics["threads_alive"] = [
+            name for name, state in thread_states.items() if state["alive"]]
+        diagnostics["active_http_connections"] = len(_SERVER_ACTIVE_CONNECTIONS)
+        diagnostics["futures_remaining"] = len(_SERVER_FUTURES)
+
+    coordinator = ProcessShutdownCoordinator(
+        _V2_PACKET_DISPATCHER, stop_accepting=stop_accepting,
+        revoke_sends=revoke_sends, close_resources=close_resources)
+    _PROCESS_SHUTDOWN_COORDINATOR = coordinator
+    previous_sigterm = coordinator.install_sigterm_handler()
+
+    def start_worker(name, target):
+        worker = threading.Thread(target=target, daemon=True, name="server2-" + name)
+        _SERVER_THREAD_HANDLES[name] = worker
+        worker.start()
+
+    try:
+        start_worker("health", health_server)
+        start_worker("udp", udp_listener)
+        start_worker("offline-detector", offline_detector)
+        start_worker("cmd-cleaner", cmd_cleaner)
+
+        with print_lock:
+            print("=" * 50)
+            print(f"[SV] server2.py {BUILD_VERSION} (协议 v{PROTOCOL_VERSION})")
+            print(f"🚀 设备同步服务已启动: http://{get_local_ip()}:{PORT}")
+            print(f"📁 日志上传目录: {os.path.abspath(UPLOAD_LOG_DIR)}")
+            print(f"📁 媒体上传目录: {os.path.abspath(UPLOAD_MEDIA_DIR)}")
+            print(f"🚨 失联检测: 每 5 分钟扫描一次，>{MANAGE_OFFLINE_THRESHOLD_S // 60} 分钟未上报告警")
+            print(f"📋 HTTP 下行队列: TTL={CMD_TTL_SECONDS}s, 上限={CMD_MAX_PER_DEVICE}/设备")
+            if USING_DEFAULT_CREDENTIALS:
+                print("🚨 [安全] 控制面仍在用出厂默认口令。请设 DF_CONTROL_TOKEN=<强口令> 后重启"
+                      "（只影响控制台，不会踩到旧设备）。")
+            elif CONTROL_TOKEN_FROM_ENV:
+                print("🔐 [安全] 控制面已启用独立口令 DF_CONTROL_TOKEN；设备上报口令保持兼容值，旧 APK 不受影响。")
+            else:
+                print("🔐 [安全] 控制面沿用设备口令（未设 DF_CONTROL_TOKEN）。想让控制台单独用强口令，请设 DF_CONTROL_TOKEN。")
+            if not DEVICE_TOKEN_IS_DEFAULT:
+                print("🚨 [兼容告警] 你改动了设备口令/UDP密钥（DF_DEVICE_TOKEN / DF_AUTH_TOKEN / DF_RESCUE_SECRET）："
+                      "未升级的手机会全部 403 且 UDP 信令静默丢弃。")
+            if CONTROL_IP_ALLOWLIST:
+                print(f"🔒 [安全] /api/control 仅接受来源前缀: {', '.join(CONTROL_IP_ALLOWLIST)}")
+            if not CONTROL_AUTH_ENABLED:
+                print("🚨 [安全] 控制面鉴权已关闭(DF_CONTROL_AUTH=0)：/api/control 任何人可调用，切勿暴露公网。")
+            print(f"🗑️  离线设备清理: 弹窗展示>30分钟未活动，批量清理阈值={CLEAN_OFFLINE_THRESHOLD_MS // 3600000}小时")
+            try:
+                conn_chk = sqlite3.connect('track_history.db', timeout=5)
+                report_cnt = conn_chk.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+                dev_cnt = conn_chk.execute("SELECT COUNT(DISTINCT device_id) FROM reports").fetchone()[0]
+                db_size = os.path.getsize('track_history.db') / (1024 * 1024)
+                conn_chk.close()
+                print(f"📊 上报数据库: {report_cnt} 条 / {dev_cnt} 台设备 / {db_size:.1f}MB")
+                print(f"   保留策略: raw_json={REPORTS_KEEP_RAW_DAYS}天, nearby={REPORTS_KEEP_NEARBY_DAYS}天")
+            except Exception:
+                print("📊 上报数据库: 首次启动，等待上报")
+            print("=" * 50)
+
+        while not coordinator.wait_for_request(timeout=server.gettimeout()):
+            try:
+                conn, addr = server.accept()
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                if _PROCESS_SHUTDOWN_EVENT.is_set():
+                    break
+                with print_lock:
+                    print(f"accept 异常: {exc}")
+                if _PROCESS_SHUTDOWN_EVENT.wait(1.0):
+                    break
+                continue
+
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                break
             if not _BOUNDED_SEM.acquire(blocking=False):
                 try:
                     conn.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
-                except Exception: pass
-                try: conn.close()
-                except Exception: pass
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
                 continue
-            def _run(c, a):
-                try: handle_client(c, a)
-                finally: _BOUNDED_SEM.release()
+
+            conn.settimeout(10.0)
+            with _SERVER_CONNECTION_LOCK:
+                _SERVER_ACTIVE_CONNECTIONS.add(conn)
+
+            def _run(client_conn, client_addr):
+                try:
+                    handle_client(client_conn, client_addr)
+                finally:
+                    with _SERVER_CONNECTION_LOCK:
+                        _SERVER_ACTIVE_CONNECTIONS.discard(client_conn)
+
             try:
-                executor.submit(_run, conn, addr)
+                future = _SERVER_EXECUTOR.submit(_run, conn, addr)
+                with _SERVER_CONNECTION_LOCK:
+                    _SERVER_FUTURES.add(future)
+
+                def _on_done(done_future, client_conn=conn):
+                    with _SERVER_CONNECTION_LOCK:
+                        _SERVER_FUTURES.discard(done_future)
+                        _SERVER_ACTIVE_CONNECTIONS.discard(client_conn)
+                    _BOUNDED_SEM.release()
+
+                future.add_done_callback(_on_done)
             except Exception:
-                # 如果 submit 失败，必须把名额释放掉并关掉连接
+                with _SERVER_CONNECTION_LOCK:
+                    _SERVER_ACTIVE_CONNECTIONS.discard(conn)
                 _BOUNDED_SEM.release()
-                try: conn.close()
-                except Exception: pass
-        except KeyboardInterrupt: 
-            break
-        except Exception as e:
-            print(f"accept 异常: {e}")
-            time.sleep(1)
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    except KeyboardInterrupt:
+        coordinator.request_shutdown("keyboard_interrupt")
+    finally:
+        report = coordinator.shutdown(timeout_seconds=7.5)
+        report["resources"] = dict(_SERVER_SHUTDOWN_DIAGNOSTICS)
+        print("server2 shutdown report: " + json.dumps(report, sort_keys=True))
+        signal.signal(signal.SIGTERM, previous_sigterm)
+        _PROCESS_SHUTDOWN_COORDINATOR = None
+
+
+if __name__ == "__main__":
+    start_server()
+
+
 
 
 if __name__ == "__main__":
