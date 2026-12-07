@@ -670,16 +670,18 @@ public class TrackingServicePeerChallengeHandlerTest {
 
             InetAddress peerAddress = InetAddress.getByName(peerIp);
             InetSocketAddress endpoint = new InetSocketAddress(peerAddress, peerPort);
-            long now = System.currentTimeMillis();
-            long expiresAt = now + 120_000L;
+            long wallNow = System.currentTimeMillis();
+            long wallExpiresAt = wallNow + 120_000L;
+            long elapsedNow = SystemClock.elapsedRealtime();
+            long elapsedExpiresAt = elapsedNow + 120_000L;
             String serviceInstanceId = (String) value(service, "serviceInstanceId");
             assertTrue("authenticated route hint must commit before Registry admission",
                     store.upsertPeer(peerId, "android", "android-main", "test-lan",
-                            peerIp, peerPort, now, expiresAt, fingerprint,
+                            peerIp, peerPort, wallNow, wallExpiresAt, fingerprint,
                             lease.generation, serviceInstanceId));
             assertNotNull("current Listener must admit the exact verified endpoint",
                     registry.recordVerifiedPeer(peerId, fingerprint, endpoint,
-                            now, expiresAt, socket, lease.generation));
+                            elapsedNow, elapsedExpiresAt, socket, lease.generation));
             assertEquals(1, registry.getFreshPeerRouteBindings(
                     peerId, SystemClock.elapsedRealtime()).size());
 
