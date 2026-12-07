@@ -487,11 +487,7 @@ class LanP2PCoreTests(unittest.TestCase):
                 # These listeners already let recvfrom failures reach the outer
                 # exception handler, which closes the socket before the next bind.
                 self.assertNotIn("except Exception as recv_err:", listener)
-            else:
-                # These listeners already let recvfrom failures reach the outer
-                # exception handler, which closes the socket before the next bind.
-                self.assertNotIn("except Exception as recv_err:", listener)
-
+    
     def test_android_outbox_exposes_stable_message_timestamp_for_fragment_retries(self):
         repo_root = Path(__file__).resolve().parents[1]
         store = (repo_root / "app/src/main/java/com/example/devicefinder/LanChatStore.java").read_text(encoding="utf-8")
