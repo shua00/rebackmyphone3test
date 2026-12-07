@@ -1060,4 +1060,129 @@ public class TrackingServiceLifecycleTest {
         }
     }
 
+
+    @Test
+    public void pathOwnerRevocationWhileFinalSenderWaitsOnPathGateSuppressesUdpSend()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        java.net.DatagramSocket receiver = null;
+        Thread senderThread = null;
+        try {
+            TrackingService service = controller.get();
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) field(service, "lanChatListenerRuntime");
+            LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
+                    "test-final-sender-revoke",
+                    (Inet4Address) InetAddress.getByName("127.0.0.1"), 8, null);
+            List<LanNetworkPath> planPaths = new ArrayList<>();
+            LanPathLifecycle.Snapshot current = lifecycle.currentSnapshot();
+            if (current != null) planPaths.addAll(current.paths());
+            planPaths.add(path);
+            lifecycle.reconcileCompletePlan(planPaths);
+            LanPathVersion version = lifecycle.versionFor(path.identity());
+            assertNotNull("test path must have a live Path Generation", version);
+
+            Constructor<LanChatListenerPathPlan> planConstructor =
+                    LanChatListenerPathPlan.class.getDeclaredConstructor(LanNetworkPath.class, List.class);
+            planConstructor.setAccessible(true);
+            setField(service, "lanChatListenerPathPlan",
+                    planConstructor.newInstance(path, Collections.singletonList(path)));
+            Method startListener = TrackingService.class.getDeclaredMethod(
+                    "startSecondaryLanChatListener", LanNetworkPath.class, LanPathVersion.class);
+            startListener.setAccessible(true);
+            startListener.invoke(service, path, version);
+
+            String fingerprint = path.diagnosticFingerprint();
+            LanChatListenerInstance instance = null;
+            LanChatListenerRuntime.Lease lease = null;
+            long listenerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+            while (System.nanoTime() < listenerDeadline) {
+                instance = runtime.getInstance(fingerprint);
+                lease = runtime.get(fingerprint);
+                if (instance != null && instance.socket() != null && lease != null) break;
+                Thread.sleep(10L);
+            }
+            assertNotNull("production listener instance must be installed", instance);
+            assertNotNull("production listener Lease must be installed", lease);
+
+            LanChatDispatchContext context = LanChatDispatchContext.capture(
+                    runtime, instance.socket(), fingerprint, lease.generation);
+            assertNotNull("test must capture the exact live listener Lease", context);
+            assertTrue("captured context must initially be current", context.isCurrent());
+
+            receiver = new java.net.DatagramSocket(
+                    new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            receiver.setSoTimeout(300);
+            byte[] payload = "must-not-cross-revoked-path-owner".getBytes(StandardCharsets.UTF_8);
+            DatagramPacket packet = new DatagramPacket(payload, payload.length,
+                    InetAddress.getByName("127.0.0.1"), receiver.getLocalPort());
+            LanChatPathDatagramSender pathSender =
+                    (LanChatPathDatagramSender) field(service, "lanChatPathDatagramSender");
+            LanDispatchGate gate = (LanDispatchGate) field(service, "lanDispatchGate");
+            java.util.concurrent.atomic.AtomicReference<Throwable> sendFailure =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            CountDownLatch sendAttempted = new CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<Thread> senderRef =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+
+            assertTrue("path write gate must admit the deterministic revoke mutation",
+                    gate.withPathWrite(version.pathIdentity, () -> {
+                        Thread worker = new Thread(() -> {
+                            sendAttempted.countDown();
+                            try {
+                                pathSender.send(context, packet);
+                            } catch (Throwable failure) {
+                                sendFailure.set(failure);
+                            }
+                        }, "test-revoked-path-final-udp-send");
+                        senderRef.set(worker);
+                        worker.start();
+                        try {
+                            assertTrue("sender must start while the Path write gate is held",
+                                    sendAttempted.await(1L, TimeUnit.SECONDS));
+                            long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L);
+                            while (System.nanoTime() < waitDeadline
+                                    && worker.getState() != Thread.State.WAITING
+                                    && worker.getState() != Thread.State.TIMED_WAITING) {
+                                Thread.yield();
+                            }
+                            assertTrue("sender must reach and wait at the final Path read gate",
+                                    worker.getState() == Thread.State.WAITING
+                                            || worker.getState() == Thread.State.TIMED_WAITING);
+                            assertTrue("the exact old resource owner must be revoked before releasing the gate",
+                                    instance.resourceOwner.revoke());
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError("sender gate barrier interrupted", interrupted);
+                        }
+                    }));
+            senderThread = senderRef.get();
+            assertNotNull("sender worker must be captured", senderThread);
+            senderThread.join(2000L);
+            assertFalse("sender worker must finish after Path gate release", senderThread.isAlive());
+            assertFalse("revoked context must no longer be current", context.isCurrent());
+            assertTrue("final sender gate must reject the revoked owner",
+                    sendFailure.get() instanceof java.net.SocketException);
+
+            try {
+                receiver.receive(new DatagramPacket(new byte[256], 256));
+                assertTrue("old Socket must emit zero datagrams after owner revocation", false);
+            } catch (SocketTimeoutException expectedNoDatagram) {
+                // The sender reached the final Path read gate, lost authorization, and emitted nothing.
+            }
+        } finally {
+            if (senderThread != null && senderThread.isAlive()) senderThread.join(1000L);
+            if (receiver != null) receiver.close();
+            controller.destroy();
+        }
+    }
+
 }
