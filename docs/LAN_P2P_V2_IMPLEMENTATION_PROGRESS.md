@@ -2444,3 +2444,13 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 文档状态校正：本文件早期章节存在服务接入状态的历史描述，以上述日期和实际 HEAD 为当前状态；Python 三服务退出子项 `ISOLATED_VERIFIED`，不代表 TS-NET-01 整体或 Stage 0 Exit。
 - 当前 Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`。TS-LC-01、TS-DB-01、TS-RES-01、TS-NET-01、TS-DATA-02、TS-NET-02 必须分别满足 Exit 条件；不得用三服务 shutdown 或本轮 Store 测试代替总控退出审查。
 - 下一步继续 TS-NET-01 ACK Receipt / Fragment ingress 的未关闭边界，并同步梳理其他五条审计线的剩余证据。生产运行时代码仍只读。严格顺序：`Stage 0 Exit → Framework Design Freeze → Implementation`。
+
+
+## 2026-12-08 TS-NET-01 Fragment continuation 发送竞态证据边界
+
+- 复核现有 `TrackingServiceLifecycleTest`：已覆盖 Destroy 后接受中的 Fragment 持久化完成、最终 Chat ACK suppression，以及 ACK bitmap 持久化后 executor 关闭拒绝尚未提交的 continuation。
+- 尚未覆盖 continuation 已通过初始 context 检查、正在读取 Outbox/target/bitmap 时发生 Listener revoke，随后旧 Socket 实际发送计数为零的 TOCTOU 竞态。
+- 源码发送路径最终由 `LanChatPathDatagramSender` 经 `LanDispatchGate` 重新授权；这是重要安全边界，但源码审计不替代动态竞态测试。
+- 当前测试注入限制：Service 的 sender 为 final 字段，`LanChatStore` 为 final 类；没有可直接在 continuation 的 `loadPending()` 边界插入确定性 latch 的现成 seam。本轮不修改生产代码、不添加弱测试。
+- 详细核查及后续验证要求见 `docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md` §10。
+- 本项仍未关闭；不得将 Destroy 场景外推为同路径 Socket 替换或跨 Generation 替换已通过。Stage 0 仍 `IN_PROGRESS / DRAFT / NOT EXIT`。
