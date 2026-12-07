@@ -62,6 +62,19 @@ public class TrackingServicePeerChallengeHandlerTest {
         return null;
     }
 
+    private static String describeLanChatThreads() {
+        StringBuilder result = new StringBuilder();
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (!thread.getName().contains("LanChat")) continue;
+            result.append(thread.getName()).append('/').append(thread.getState()).append(':');
+            for (StackTraceElement frame : thread.getStackTrace()) {
+                result.append(frame.getClassName()).append('.').append(frame.getMethodName()).append(" <- ");
+            }
+            result.append(" | ");
+        }
+        return result.toString();
+    }
+
     private static boolean awaitLatchCount(CountDownLatch latch, long timeoutMs)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
@@ -635,7 +648,7 @@ public class TrackingServicePeerChallengeHandlerTest {
         LanChatListenerRuntime.Lease lease = null;
         android.database.sqlite.SQLiteDatabase blocker = null;
         boolean blockerTransaction = false;
-        String nonce = "peer-ack-marker-race-" + System.nanoTime();
+        String nonce = "peer-ack-db-race-" + System.nanoTime();
         CountDownLatch challengeLatch = new CountDownLatch(1);
         try {
             Thread startup = (Thread) value(service, "startupThread");
@@ -656,10 +669,10 @@ public class TrackingServicePeerChallengeHandlerTest {
             store.getWritableDatabase();
 
             LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
-                    "peer-ack-marker-db-race-test",
-                    (Inet4Address) InetAddress.getByName("192.168.54.2"),
+                    "peer-ack-db-race-test",
+                    (Inet4Address) InetAddress.getByName("192.168.52.2"),
                     24,
-                    (Inet4Address) InetAddress.getByName("192.168.54.255"));
+                    (Inet4Address) InetAddress.getByName("192.168.52.255"));
             lifecycle.reconcileCompletePlan(Collections.singletonList(path));
             LanPathVersion version = lifecycle.versionFor(path.identity());
             assertNotNull(version);
@@ -697,8 +710,8 @@ public class TrackingServicePeerChallengeHandlerTest {
             ConcurrentHashMap<String, Long> compatibilitySeen =
                     (ConcurrentHashMap<String, Long>) value(service, "verifiedChatPeerSeen");
 
-            String senderPeerId = "peer-ack-marker-race-sender";
-            String peerIp = "192.168.54.30";
+            String senderPeerId = "peer-ack-db-race-sender";
+            String peerIp = "192.168.52.30";
             int peerPort = 8888;
             String serviceInstanceId = (String) value(service, "serviceInstanceId");
             Field secretField = TrackingService.class.getDeclaredField("RESCUE_SECRET");
@@ -722,9 +735,16 @@ public class TrackingServicePeerChallengeHandlerTest {
             synchronized (registry) {
                 service.handleSecondaryLanRealtimePacket(
                         socket, packet, SystemClock.elapsedRealtime(), context);
-                assertTrue("control worker must finish upsert and reach Registry admission",
-                        awaitThreadFrame("LanChat-Control", LanChatPathRegistry.class.getName(),
-                                "recordVerifiedPeer", 5000L));
+                boolean registryCallReached = awaitThreadFrame(
+                        "LanChat-Control", LanChatPathRegistry.class.getName(),
+                        "recordVerifiedPeer", 5000L);
+                java.util.concurrent.ThreadPoolExecutor controlExecutor =
+                        (java.util.concurrent.ThreadPoolExecutor) value(service, "lanChatControlExecutor");
+                assertTrue("control worker must finish upsert and reach Registry admission; "
+                                + "active=" + controlExecutor.getActiveCount()
+                                + " queued=" + controlExecutor.getQueue().size()
+                                + " threads=" + describeLanChatThreads(),
+                        registryCallReached);
                 blocker = android.database.sqlite.SQLiteDatabase.openDatabase(
                         databaseFile.getAbsolutePath(), null,
                         android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
