@@ -56,7 +56,7 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
 
             // Exercise each application callback entry point on both observers.
             // These are direct method calls, not simulated framework delivery.
-            Network network = new Network();
+            Network network = null;
             NetworkCapabilities capabilities = new NetworkCapabilities();
             LinkProperties linkProperties = new LinkProperties();
 
