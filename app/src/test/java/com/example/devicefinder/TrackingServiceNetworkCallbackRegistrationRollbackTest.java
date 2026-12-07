@@ -37,6 +37,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         static final int FAIL_WIFI = 2;
         static int failure = FAIL_NONE;
         static int requestRegistrationCount = 0;
+        static boolean failUnregister = false;
         static final Set<ConnectivityManager.NetworkCallback> callbacks = new HashSet<>();
 
         @Implementation(minSdk = 21)
@@ -64,6 +65,9 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
 
         @Implementation(minSdk = 21)
         protected void unregisterNetworkCallback(ConnectivityManager.NetworkCallback callback) {
+            if (failUnregister) {
+                throw new SecurityException("injected callback unregister failure");
+            }
             callbacks.remove(callback);
         }
     }
@@ -73,6 +77,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_NONE;
         FailingConnectivityManagerShadow.callbacks.clear();
         FailingConnectivityManagerShadow.requestRegistrationCount = 0;
+        FailingConnectivityManagerShadow.failUnregister = false;
     }
 
     private static Object field(Object target, String name) throws Exception {
@@ -126,4 +131,41 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
     public void api24WifiRegistrationFailureUnregistersDefaultObserver() throws Exception {
         assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_WIFI);
     }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void api25DefaultRegistrationFailureLeavesNoObserver() throws Exception {
+        assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_DEFAULT);
+    }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void api25WifiRegistrationFailureUnregistersDefaultObserver() throws Exception {
+        assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_WIFI);
+    }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void api25UnregisterFailureLeavesSystemCallbackDespiteClearedFields() throws Exception {
+        FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_WIFI;
+        FailingConnectivityManagerShadow.failUnregister = true;
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try {
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            register.invoke(service);
+
+            assertNull("service clears default observer field even when rollback unregister fails",
+                    field(service, "networkCallback"));
+            assertNull("service clears Wi-Fi observer field after registration failure",
+                    field(service, "wifiLanNetworkCallback"));
+            assertEquals("failed unregister leaves one callback registered in system-side model", 1,
+                    FailingConnectivityManagerShadow.callbacks.size());
+        } finally {
+            controller.destroy();
+        }
+    }
+
 }
