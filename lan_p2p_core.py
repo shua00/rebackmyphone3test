@@ -145,6 +145,108 @@ class BoundedPacketDispatcher:
         self.close_admission()
         return self.drain(timeout_seconds)
 
+
+class ProcessShutdownCoordinator:
+    """Idempotent process-level shutdown state machine.
+
+    Listener-generation teardown is deliberately supplied as callbacks; it must
+    not close the process-owned dispatcher during an ordinary Listener rebind.
+    """
+
+    STATES = ("RUNNING", "QUIESCING", "ADMISSION_CLOSED", "DRAINING",
+              "SEND_REVOKED", "RESOURCES_CLOSED", "STOPPED")
+
+    def __init__(self, dispatcher, stop_accepting=None, revoke_sends=None,
+                 close_resources=None):
+        self._dispatcher = dispatcher
+        self._stop_accepting = stop_accepting
+        self._revoke_sends = revoke_sends
+        self._close_resources = close_resources
+        self._requested = threading.Event()
+        self._lock = threading.RLock()
+        self._state = "RUNNING"
+        self._report = None
+        self._signal_handlers = {}
+
+    @property
+    def state(self):
+        with self._lock:
+            return self._state
+
+    @property
+    def requested(self):
+        return self._requested.is_set()
+
+    def request_shutdown(self, reason="requested"):
+        # Safe for a signal handler: only set an Event; no joins, I/O, or cleanup.
+        self._requested.set()
+        return True
+
+    def handle_signal(self, signum, frame):
+        self.request_shutdown("signal:" + str(signum))
+
+    def install_sigterm_handler(self):
+        import signal
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("signal handlers must be installed from the main thread")
+        previous = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, self.handle_signal)
+        self._signal_handlers[signal.SIGTERM] = previous
+        return previous
+
+    def wait_for_request(self, timeout=None):
+        return self._requested.wait(timeout)
+
+    def shutdown(self, timeout_seconds=7.5):
+        with self._lock:
+            if self._report is not None:
+                return dict(self._report)
+            if self._state == "STOPPED":
+                return dict(self._report or {})
+            self._state = "QUIESCING"
+
+        errors = []
+        started = time.monotonic()
+        deadline = started + max(0.0, float(timeout_seconds))
+
+        def invoke(callback, label):
+            if callback is None:
+                return
+            try:
+                callback()
+            except Exception as exc:
+                errors.append(label + ":" + type(exc).__name__)
+
+        invoke(self._stop_accepting, "stop_accepting")
+        with self._lock:
+            self._state = "ADMISSION_CLOSED"
+        self._dispatcher.close_admission()
+
+        with self._lock:
+            self._state = "DRAINING"
+        drain_budget = max(0.0, deadline - time.monotonic())
+        dispatch_report = self._dispatcher.drain(drain_budget)
+        timed_out = bool(dispatch_report.get("timed_out"))
+
+        # Revoke all send authority before closing the underlying resources.
+        with self._lock:
+            self._state = "SEND_REVOKED"
+        invoke(self._revoke_sends, "revoke_sends")
+
+        invoke(self._close_resources, "close_resources")
+        with self._lock:
+            self._state = "RESOURCES_CLOSED"
+            self._report = {
+                "state": "STOPPED",
+                "dispatcher": dispatch_report,
+                "timed_out": timed_out,
+                "elapsed_seconds": max(0.0, time.monotonic() - started),
+                "errors": tuple(errors),
+            }
+            self._state = "STOPPED"
+            return dict(self._report)
+
+
 def _safe_rollback(conn):
     """Best-effort rollback that never masks the original storage failure."""
     if conn is not None:
