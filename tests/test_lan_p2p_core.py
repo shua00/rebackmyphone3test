@@ -2391,7 +2391,7 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertEqual(default_callback.count('s.executeMaintenance("peer-route-refresh", () -> s.refreshPeerRoutesForNetworkChange('), 4)
 
         wifi_start = source.index("private static final class WifiLanNetworkCallback")
-        wifi_end = source.index("private static final class NetworkCallbackCleanupOwner", wifi_start)
+        wifi_end = source.index("static final class NetworkCallbackCleanupOwner", wifi_start)
         wifi_callback = source[wifi_start:wifi_end]
         self.assertEqual(wifi_callback.count('s.executeMaintenance("wifi-lan-refresh"'), 4)
         self.assertEqual(wifi_callback.count('s.executeMaintenance("wifi-lan-refresh", () -> s.refreshWifiLanTransport('), 4)
