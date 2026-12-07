@@ -19,37 +19,43 @@ import org.robolectric.annotation.Config;
 public class LanNetworkPathTransportMatrixTest {
 
     private void assertTransportMatrix() {
-        NetworkCapabilities wifiWithoutInternet = new NetworkCapabilities()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
+        NetworkCapabilities wifiWithoutInternet = new NetworkCapabilities.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
         assertFalse("fixture must represent Wi-Fi without Internet capability",
                 wifiWithoutInternet.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET));
         assertTrue("Wi-Fi LAN admission must not require Internet capability",
                 LanNetworkPath.isWifiLanNetwork(wifiWithoutInternet));
 
-        NetworkCapabilities wifiWithInternet = new NetworkCapabilities()
+        NetworkCapabilities wifiWithInternet = new NetworkCapabilities.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
         assertTrue(LanNetworkPath.isWifiLanNetwork(wifiWithInternet));
 
-        NetworkCapabilities cellular = new NetworkCapabilities()
-                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR);
+        NetworkCapabilities cellular = new NetworkCapabilities.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .build();
         assertFalse(LanNetworkPath.isWifiLanNetwork(cellular));
 
-        NetworkCapabilities vpn = new NetworkCapabilities()
-                .addTransportType(NetworkCapabilities.TRANSPORT_VPN);
+        NetworkCapabilities vpn = new NetworkCapabilities.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .build();
         assertFalse(LanNetworkPath.isWifiLanNetwork(vpn));
 
-        NetworkCapabilities vpnWithUnderlyingWifi = new NetworkCapabilities()
+        NetworkCapabilities vpnWithUnderlyingWifi = new NetworkCapabilities.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
         assertTrue("fixture must exercise the combined VPN + Wi-Fi transport case",
                 vpnWithUnderlyingWifi.hasTransport(NetworkCapabilities.TRANSPORT_WIFI));
         assertTrue(vpnWithUnderlyingWifi.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
         assertFalse("VPN must not be admitted as a Wi-Fi LAN path",
                 LanNetworkPath.isWifiLanNetwork(vpnWithUnderlyingWifi));
 
-        NetworkCapabilities ethernet = new NetworkCapabilities()
-                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET);
+        NetworkCapabilities ethernet = new NetworkCapabilities.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build();
         assertFalse(LanNetworkPath.isWifiLanNetwork(ethernet));
         assertFalse("null capabilities must fail closed",
                 LanNetworkPath.isWifiLanNetwork(null));
