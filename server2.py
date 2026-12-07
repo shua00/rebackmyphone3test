@@ -1666,8 +1666,9 @@ def _run_v2_recovery_retry_worker():
     finally:
         with _V2_RECOVERY_RETRY_LOCK:
             _V2_RECOVERY_WORKER_STARTED = False
-        if _V2_RECOVERY_WORKER_THREAD is threading.current_thread():
-            _V2_RECOVERY_WORKER_THREAD = None
+        # Retain the last Thread object until the service shutdown report is
+        # assembled. A completed worker must remain observable as started/alive=False.
+        # A later worker restart may replace this handle after the old thread exited.
 
 
 def _start_v2_recovery_retry_worker():
