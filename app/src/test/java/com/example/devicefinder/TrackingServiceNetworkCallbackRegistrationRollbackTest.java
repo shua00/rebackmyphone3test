@@ -94,11 +94,20 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         return field.get(target);
     }
 
+    private static void disableStartupForDirectRegistrationTest(TrackingService service) throws Exception {
+        Field destroyed = TrackingService.class.getDeclaredField("serviceDestroyed");
+        destroyed.setAccessible(true);
+        destroyed.setBoolean(service, true);
+        Thread startup = (Thread) field(service, "startupThread");
+        if (startup != null) startup.interrupt();
+    }
+
     private void assertRegistrationFailureRollsBack(int failure) throws Exception {
         FailingConnectivityManagerShadow.failure = failure;
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
+        disableStartupForDirectRegistrationTest(service);
         ConnectivityManager cm = service.getSystemService(ConnectivityManager.class);
         try {
             Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
@@ -160,6 +169,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
+        disableStartupForDirectRegistrationTest(service);
         try {
             Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
             register.setAccessible(true);
@@ -265,6 +275,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         ServiceController<TrackingService> firstController =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService firstService = firstController.get();
+        disableStartupForDirectRegistrationTest(firstService);
         Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
         register.setAccessible(true);
         register.invoke(firstService);
@@ -281,6 +292,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         ServiceController<TrackingService> nextController =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService nextService = nextController.get();
+        disableStartupForDirectRegistrationTest(nextService);
         try {
             register.invoke(nextService);
             assertEquals("new Service must clean process-owned callback before registering pair", 0,
