@@ -12,6 +12,12 @@ from pathlib import Path
 
 
 class Server2ProcessShutdownTests(unittest.TestCase):
+
+    def test_server2_has_single_executable_entrypoint(self):
+        source = (Path(__file__).resolve().parents[1] / "server2.py").read_text(encoding="utf-8")
+        self.assertEqual(1, source.count('if __name__ == "__main__":'))
+
+
     def _free_port(self, kind=socket.SOCK_STREAM):
         with socket.socket(socket.AF_INET, kind) as sock:
             sock.bind(("127.0.0.1", 0))

@@ -6562,7 +6562,10 @@ class PythonLongChatRecoveryAdmissionTests(unittest.TestCase):
                 admission = recovery.index("mark_outgoing_attempt(")
                 self.assertLess(short_guard, admission)
                 long_branch = recovery[recovery.index("if long_message:"):]
-                self.assertIn("send_outgoing_fragment_window(", long_branch)
+                send_token = ("send_outgoing_fragment_window,"
+                              if filename == "server2.py"
+                              else "send_outgoing_fragment_window(")
+                self.assertIn(send_token, long_branch)
                 self.assertIn("mark_attempt=True", long_branch)
                 self.assertIn("allow_fast_retry=False", long_branch)
 
@@ -7772,7 +7775,14 @@ class PythonProductionFragmentSenderAndRecoveryTests(unittest.TestCase):
         node = next(
             item for item in module.body
             if isinstance(item, ast.FunctionDef) and item.name == function_name)
-        exec(compile(ast.Module(body=[node], type_ignores=[]), filename, "exec"),
+        nodes = [node]
+        if filename == "server2.py" and function_name == "send_server2_v2_chat_from_outbox":
+            helper = next(
+                item for item in module.body
+                if isinstance(item, ast.FunctionDef)
+                and item.name == "_send_server2_v2_chat_from_outbox_unlocked")
+            nodes.insert(0, helper)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), filename, "exec"),
              namespace)
         return namespace[function_name]
 
@@ -8702,6 +8712,7 @@ m.socket = type("SocketNamespace", (), {
     "AF_INET": real_socket.AF_INET, "SOCK_DGRAM": real_socket.SOCK_DGRAM,
     "SOL_SOCKET": real_socket.SOL_SOCKET, "SO_REUSEADDR": real_socket.SO_REUSEADDR,
     "SO_BROADCAST": real_socket.SO_BROADCAST,
+    "SOCK_STREAM": real_socket.SOCK_STREAM, "timeout": real_socket.timeout,
 })
 
 def controlled_sleep(seconds):
@@ -8722,12 +8733,8 @@ if mode in ("send", "generation", "challenge-generation", "fragment-generation",
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
-    if kind in ("chat.py", "rescue2"):
-        # Both process listeners now use interruptible Event waits for retry backoff.
-        m._PROCESS_SHUTDOWN_EVENT.wait = controlled_sleep
-    if kind == "chat.py":
-        # chat.py now uses an interruptible Event wait for Listener backoff;
-        # route the deterministic barrier through that same wait seam.
+    if kind in ("chat.py", "rescue2", "server2"):
+        # All three process listeners now use interruptible Event waits for retry backoff.
         m._PROCESS_SHUTDOWN_EVENT.wait = controlled_sleep
 if mode in ("race", "generation"):
     original_claim = m._claim_chat_message
@@ -8979,7 +8986,7 @@ class W:
  def __getattr__(self,n):return getattr(self.s,n)
 def sf(*a,**k):
  x=W(rs.socket(*a,**k));created.append(x);return x
-m.socket=type("S",(),{"socket":staticmethod(sf),"AF_INET":rs.AF_INET,"SOCK_DGRAM":rs.SOCK_DGRAM,"SOL_SOCKET":rs.SOL_SOCKET,"SO_REUSEADDR":rs.SO_REUSEADDR,"SO_BROADCAST":rs.SO_BROADCAST})
+m.socket=type("S",(),{"socket":staticmethod(sf),"AF_INET":rs.AF_INET,"SOCK_DGRAM":rs.SOCK_DGRAM,"SOCK_STREAM":rs.SOCK_STREAM,"timeout":rs.timeout,"SOL_SOCKET":rs.SOL_SOCKET,"SO_REUSEADDR":rs.SO_REUSEADDR,"SO_BROADCAST":rs.SO_BROADCAST})
 def sl(sec):
  if len(created)==1 and not os.path.exists(marker):
   open(marker,"w").close();deadline=rt.time()+15
@@ -8987,6 +8994,7 @@ def sl(sec):
   if not os.path.exists(release):raise RuntimeError("release timeout")
  else:rt.sleep(.01)
 m.time=type("T",(),{"sleep":staticmethod(sl),"time":staticmethod(rt.time)})
+m._PROCESS_SHUTDOWN_EVENT.wait=sl
 threading.Thread(target=m.health_server,daemon=True).start();threading.Thread(target=m.udp_listener,daemon=True).start()
 deadline=rt.time()+15
 while rt.time()<deadline:
