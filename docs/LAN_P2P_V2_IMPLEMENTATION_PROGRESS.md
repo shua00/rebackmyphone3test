@@ -2384,3 +2384,19 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 发现并明确记录：admitBroadcastFragmentAckTarget() 未验证 ACK 对应的实际发送 flight；fragment index 0..7 不等于 first-flight identity。当前不能证明后续 retry 才发现的 Peer 一定被排除。
 - 已把该语义差异写入生产追踪矩阵、风险图谱和 TODO；旧 T14/T15 路由准入历史条目保留为历史记录，不再作为当前实现描述。TrackingService 方法注释在当前 HEAD 仍有过时表述，暂不为纯文档批次改动 Java 文件，以免触发代码 CI；待下次相关代码修改时顺手修正。
 - 本批只修改文档，不改生产代码、协议、测试或 CI 配置。R-08 保持 OPEN；R-09 不启动；真机验收继续暂停。
+
+
+## 2026-12-07：TS-NET-01 Python 进程退出治理——chat.py 首个服务接入
+
+- 专题记录：`docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md`。本节是当前接续入口；完整 Stage 0 状态仍以六条审计线总控记录为准。
+- 隔离仓库/分支：`shua00/rebackmyphone3test` / `test/ts-net-01-p0-ingress-lease-20261205`。生产分支 `feature/lan-p2p-v2-only` 未修改；本批只改隔离分支 Python `chat.py` 和测试/文档，没有改协议、DB schema、依赖或 CI workflow。
+- 先前已通过的通用组件：`BoundedPacketDispatcher` 原子 admission/close、共享 deadline drain、结构化 shutdown report；`ProcessShutdownCoordinator` 的信号请求、单飞 shutdown、回调超预算报告。组件 CI Run [47778110625](https://github.com/shua00/rebackmyphone3test/actions/runs/47778110625) 成功，Python 主测试 647 项通过（1 项 skipped）。
+- chat.py 接入：新增 `_run_service()`；SIGTERM handler 只设置请求 Event，Ctrl-C 进入相同清理流程；HTTP 用 0.5s timeout 的 `handle_request()` 循环；UDP Listener 用 0.5s receive timeout，进程退出时停止重试；Recovery Worker 保存线程句柄并支持 Event 唤醒退出；Dispatcher 先关闭 admission 并 drain，再撤销发送权限，最后关闭 HTTP/UDP 资源并做有界 join。
+- 发送权限：网页 `/send` 与 `send_chat_v2` 通过共享准入锁与撤销动作串行化；Recovery Worker 的短消息重发和分片窗口推进也使用同一准入锁，避免 shutdown 已撤销后继续发起新恢复发送。已接受的 Dispatcher handler 在 drain 阶段完成；最终资源关闭后 UDP Socket 才关闭。
+- 真实子进程验收：SIGTERM 与 KeyboardInterrupt（SIGINT）分别触发真实 `chat._run_service()`；验证进程以退出码 0 结束，并确认 HTTP TCP 端口和 UDP 监听端口在进程退出后重新可绑定。
+- 最新代码提交：`d9c4dd4eafdd2c231c4c926c7c1ccc758021d0f3`（`fix(chat): gate recovery sends during process shutdown`）。最终 CI Run [47781137806](https://github.com/shua00/rebackmyphone3test/actions/runs/47781137806)：8 Jobs 中 7 success、Android build 按路径过滤 skipped；Python 主测试 647 项通过、1 项 skipped；Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型、Windows Socket Binding 均成功。
+- CI 历史如实保留：首轮 Run `47779520445` 有 8 failures / 6 errors；第二轮 `47780169416` 仍有 6 failures；第三轮 `47780612728` 有 1 failure / 1 error。原因包括抽取函数测试命名空间未包含进程级状态、旧测试固定断言 sleep/while 源码形态、故障注入 SocketNamespace 缺少 timeout，以及测试屏障仍挂接旧 sleep；已分别调整兼容路径和测试注入 seam。后续 Run `47780798949` 与最终发送门控 Run `47781137806` 成功。失败历史未删除。
+- 证据边界：这是隔离分支 Linux CI/子进程/loopback 级证据，不等于 Armbian systemd 现场停止预算实测，不等于 Termux/Windows 交互输入验证，也不等于真机 LAN 验收。Coordinator 的 callback 是同步契约；任意阻塞 callback 无法被 Python 安全强杀，报告只记录超预算。Listener/Recovery Worker join 各 1 秒，若仍存活会在 shutdown report 中报告，不能把有界 join 说成强制线程终止。
+- 服务范围：只完成 chat.py 第一轮接入。rescue2.py、server2.py 尚未接入；三服务整体退出治理仍未完成。
+- Stage 0 状态仍为 `IN_PROGRESS / NOT EXIT`。TS-NET-01 的 chat.py 子项 CI 通过，不构成 Stage 0 Exit。严格顺序继续保持：`Stage 0 Exit → Framework Design Freeze → Implementation`；在 Stage 0 Exit 与框架设计冻结完成前，不进入大规模实现。
+- 下一批：在隔离分支按单服务批次推进 rescue2.py；先审计菜单输入阻塞、UDP Listener、日志接收 Listener、Recovery Worker 和发送入口，再实现统一退出流程及真实子进程测试。server2.py 保持后续单独批次。
