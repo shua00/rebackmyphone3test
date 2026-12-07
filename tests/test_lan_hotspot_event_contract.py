@@ -23,7 +23,7 @@ class LanHotspotEventContractTests(unittest.TestCase):
 
     def test_receiver_observes_platform_events_without_polling(self):
         start = self.source.index("private void registerLanHotspotStateReceiver()")
-        end = self.source.index("private void registerNetworkCallback()", start)
+        end = self.source.index("private boolean unregisterNetworkCallbackSafely(", start)
         method = self.source[start:end]
         self.assertIn('"android.net.wifi.WIFI_AP_STATE_CHANGED"', method)
         self.assertIn('"android.net.conn.TETHER_STATE_CHANGED"', method)
