@@ -311,6 +311,16 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         assertEquals("Wi-Fi callback stores only a weak Service reference",
                 java.lang.ref.WeakReference.class,
                 wifiCallback.getDeclaredField("serviceRef").getType());
+        Class<?> owner = Class.forName(
+                "com.example.devicefinder.TrackingService$NetworkCallbackCleanupOwner");
+        assertTrue("cleanup owner must be process-scoped",
+                java.lang.reflect.Modifier.isStatic(owner.getModifiers()));
+        assertEquals("cleanup retries use the existing main Looper Handler, not a new thread",
+                android.os.Handler.class, owner.getDeclaredField("HANDLER").getType());
+        long[] retryDelays = (long[]) owner.getDeclaredField("RETRY_DELAYS_MS").get(null);
+        assertEquals(5, retryDelays.length);
+        assertEquals(1000L, retryDelays[0]);
+        assertEquals(600000L, retryDelays[4]);
     }
 
 }
