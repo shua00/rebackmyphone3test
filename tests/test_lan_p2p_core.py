@@ -2369,12 +2369,12 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertIn("flushPendingReports()", runnable)
         self.assertIn("retryPendingLanChatMessages(true)", runnable)
 
-        callback_start = source.index("public void onAvailable(Network network)")
+        callback_start = source.index("public void onAvailable(Network network)", source.index("private static final class DefaultNetworkCallback"))
         callback_end = source.index("public void onLost(Network network)", callback_start)
         callback = source[callback_start:callback_end]
-        self.assertIn("handler.postDelayed(networkRefreshRunnable, 1200L)", callback)
-        self.assertIn('executeMaintenance("network-available-flush"', callback)
-        self.assertNotIn("flushPendingReports();", callback)
+        self.assertIn("s.handler.postDelayed(s.networkRefreshRunnable, 1200L)", callback)
+        self.assertIn('s.executeMaintenance("network-available-flush"', callback)
+        self.assertNotIn("s.flushPendingReports();", callback)
 
 
     def test_android_network_callbacks_only_enqueue_network_refresh_work(self):
@@ -2388,18 +2388,13 @@ class LanP2PCoreTests(unittest.TestCase):
         default_callback = source[default_start:default_end]
         self.assertEqual(default_callback.count('s.executeMaintenance("peer-route-refresh"'), 4)
         # Refresh calls belong inside queued Runnable lambdas, not on callback threads.
-        self.assertEqual(len(re.findall(
-            r's.executeMaintenance\\(\\s*"peer-route-refresh"\\s*,\\s*\\(\\s*\\)\\s*->\\s*s\\.refreshPeerRoutesForNetworkChange\\s*\\(',
-            default_callback)), 4)
+        self.assertEqual(default_callback.count('s.executeMaintenance("peer-route-refresh", () -> s.refreshPeerRoutesForNetworkChange('), 4)
 
         wifi_start = source.index("private static final class WifiLanNetworkCallback")
         wifi_end = source.index("private static final class NetworkCallbackCleanupOwner", wifi_start)
         wifi_callback = source[wifi_start:wifi_end]
         self.assertEqual(wifi_callback.count('s.executeMaintenance("wifi-lan-refresh"'), 4)
-        self.assertEqual(len(re.findall(
-            r's.executeMaintenance\\(\\s*"wifi-lan-refresh"\\s*,\\s*\\(\\s*\\)\\s*->\\s*s\\.refreshWifiLanTransport\\s*\\(',
-            wifi_callback)), 4)
-
+        self.assertEqual(wifi_callback.count('s.executeMaintenance("wifi-lan-refresh", () -> s.refreshWifiLanTransport('), 4)
 
 
     def test_android_network_refresh_tasks_coalesce_callback_bursts_without_losing_final_state(self):
