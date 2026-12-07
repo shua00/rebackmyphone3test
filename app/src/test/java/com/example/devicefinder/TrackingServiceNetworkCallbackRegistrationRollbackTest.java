@@ -85,6 +85,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         FailingConnectivityManagerShadow.requestRegistrationCount = 0;
         FailingConnectivityManagerShadow.failUnregister = false;
         FailingConnectivityManagerShadow.failUnregisterAttempts = 0;
+        TrackingService.NetworkCallbackCleanupOwner.resetForTest();
     }
 
     private static Object field(Object target, String name) throws Exception {
@@ -243,15 +244,73 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
             FailingConnectivityManagerShadow.failUnregister = true;
             controller.destroy();
 
-            assertSame("destroy must not discard a callback handle after unregister failure",
-                    defaultCallback, field(service, "networkCallback"));
-            assertSame("destroy must retain the Wi-Fi callback handle too",
-                    wifiCallback, field(service, "wifiLanNetworkCallback"));
+            assertNull("destroy transfers the default callback handle out of the Service",
+                    field(service, "networkCallback"));
+            assertNull("destroy transfers the Wi-Fi callback handle out of the Service",
+                    field(service, "wifiLanNetworkCallback"));
+            assertEquals("process owner retains both uncertain callback handles", 2,
+                    TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
             assertEquals("persistent framework failure leaves both callbacks in the shadow model", 2,
                     FailingConnectivityManagerShadow.callbacks.size());
+            assertTrue(defaultCallback.getClass().getName().contains("DefaultNetworkCallback"));
+            assertTrue(wifiCallback.getClass().getName().contains("WifiLanNetworkCallback"));
         } finally {
             controller.destroy();
         }
+    }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void api25NewServiceRetriesProcessOwnedCallbackBeforeRegistering() throws Exception {
+        ServiceController<TrackingService> firstController =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService firstService = firstController.get();
+        Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+        register.setAccessible(true);
+        register.invoke(firstService);
+        ConnectivityManager.NetworkCallback staleWifi =
+                (ConnectivityManager.NetworkCallback) field(firstService, "wifiLanNetworkCallback");
+
+        FailingConnectivityManagerShadow.failUnregisterAttempts = 1;
+        firstController.destroy();
+        assertEquals("one failed callback is transferred to process owner", 1,
+                TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
+        assertNull(field(firstService, "wifiLanNetworkCallback"));
+        assertTrue(FailingConnectivityManagerShadow.callbacks.contains(staleWifi));
+
+        ServiceController<TrackingService> nextController =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService nextService = nextController.get();
+        try {
+            register.invoke(nextService);
+            assertEquals("new Service must clean process-owned callback before registering pair", 0,
+                    TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
+            assertEquals("only the new default and Wi-Fi observers remain registered", 2,
+                    FailingConnectivityManagerShadow.callbacks.size());
+            assertTrue("stale Wi-Fi observer must be removed before replacement",
+                    !FailingConnectivityManagerShadow.callbacks.contains(staleWifi));
+            assertNotNull(field(nextService, "networkCallback"));
+            assertNotNull(field(nextService, "wifiLanNetworkCallback"));
+        } finally {
+            nextController.destroy();
+        }
+    }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void processOwnedCallbacksAreStaticAndDoNotCaptureServiceStrongly() throws Exception {
+        Class<?> defaultCallback = Class.forName(
+                "com.example.devicefinder.TrackingService$DefaultNetworkCallback");
+        Class<?> wifiCallback = Class.forName(
+                "com.example.devicefinder.TrackingService$WifiLanNetworkCallback");
+        assertTrue(java.lang.reflect.Modifier.isStatic(defaultCallback.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isStatic(wifiCallback.getModifiers()));
+        assertEquals("default callback stores only a weak Service reference",
+                java.lang.ref.WeakReference.class,
+                defaultCallback.getDeclaredField("serviceRef").getType());
+        assertEquals("Wi-Fi callback stores only a weak Service reference",
+                java.lang.ref.WeakReference.class,
+                wifiCallback.getDeclaredField("serviceRef").getType());
     }
 
 }
