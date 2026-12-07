@@ -2454,3 +2454,11 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 当前测试注入限制：Service 的 sender 为 final 字段，`LanChatStore` 为 final 类；没有可直接在 continuation 的 `loadPending()` 边界插入确定性 latch 的现成 seam。本轮不修改生产代码、不添加弱测试。
 - 详细核查及后续验证要求见 `docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md` §10。
 - 本项仍未关闭；不得将 Destroy 场景外推为同路径 Socket 替换或跨 Generation 替换已通过。Stage 0 仍 `IN_PROGRESS / DRAFT / NOT EXIT`。
+
+
+## 2026-12-08 Path Owner revoke / final UDP sender gate 动态验证
+
+- 新增 `TrackingServiceLifecycleTest.pathOwnerRevocationWhileFinalSenderWaitsOnPathGateSuppressesUdpSend`：真实 Service secondary Listener/Socket/Lease/DispatchContext，发送线程在 Path read gate 等待时撤销对应 Resource Owner，释放 gate 后生产 sender 返回拒绝，loopback receiver 收到 0 个 UDP datagram。
+- 代码 SHA：`cfa3723ff27ede1e51ff08c4c555bc5bef5ae89a`；CI Run [47924159684](https://github.com/shua00/rebackmyphone3test/actions/runs/47924159684) 8/8 Jobs success；Android unit tests、Debug/Release APK success；Python 650 / 1 skipped；Windows Socket Binding、Linux/Windows simulator、Linux/Windows Rescue2 reference model success。
+- 本测试补足最终 sender gate 对已撤销 Resource Owner 的实际 UDP 零发送动态证据；不等同于 `advanceLanChatFragmentWindow()` 在 Store 读取期间被撤销的端到端 TOCTOU 测试，也不关闭同路径 Socket 替换、跨 Generation 替换。
+- 详细边界见 `docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md` §10–11。Stage 0 仍 `IN_PROGRESS / DRAFT / NOT EXIT`。
