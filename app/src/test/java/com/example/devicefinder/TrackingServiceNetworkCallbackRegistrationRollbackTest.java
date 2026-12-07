@@ -268,15 +268,15 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
         register.setAccessible(true);
         register.invoke(firstService);
-        ConnectivityManager.NetworkCallback staleWifi =
-                (ConnectivityManager.NetworkCallback) field(firstService, "wifiLanNetworkCallback");
+        ConnectivityManager.NetworkCallback staleDefault =
+                (ConnectivityManager.NetworkCallback) field(firstService, "networkCallback");
 
         FailingConnectivityManagerShadow.failUnregisterAttempts = 1;
         firstController.destroy();
         assertEquals("one failed callback is transferred to process owner", 1,
                 TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
-        assertNull(field(firstService, "wifiLanNetworkCallback"));
-        assertTrue(FailingConnectivityManagerShadow.callbacks.contains(staleWifi));
+        assertNull(field(firstService, "networkCallback"));
+        assertTrue(FailingConnectivityManagerShadow.callbacks.contains(staleDefault));
 
         ServiceController<TrackingService> nextController =
                 Robolectric.buildService(TrackingService.class).create();
@@ -288,7 +288,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
             assertEquals("only the new default and Wi-Fi observers remain registered", 2,
                     FailingConnectivityManagerShadow.callbacks.size());
             assertTrue("stale Wi-Fi observer must be removed before replacement",
-                    !FailingConnectivityManagerShadow.callbacks.contains(staleWifi));
+                    !FailingConnectivityManagerShadow.callbacks.contains(staleDefault));
             assertNotNull(field(nextService, "networkCallback"));
             assertNotNull(field(nextService, "wifiLanNetworkCallback"));
         } finally {
@@ -317,7 +317,9 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
                 java.lang.reflect.Modifier.isStatic(owner.getModifiers()));
         assertEquals("cleanup retries use the existing main Looper Handler, not a new thread",
                 android.os.Handler.class, owner.getDeclaredField("HANDLER").getType());
-        long[] retryDelays = (long[]) owner.getDeclaredField("RETRY_DELAYS_MS").get(null);
+        java.lang.reflect.Field retryField = owner.getDeclaredField("RETRY_DELAYS_MS");
+        retryField.setAccessible(true);
+        long[] retryDelays = (long[]) retryField.get(null);
         assertEquals(5, retryDelays.length);
         assertEquals(1000L, retryDelays[0]);
         assertEquals(600000L, retryDelays[4]);
