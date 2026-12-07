@@ -88,6 +88,62 @@ public class LanChatStorePersistenceTest {
     }
 
     @Test
+    public void lateCompatibilityCandidateCannotExpandExpiredDiscoveryWindow() {
+        SQLiteDatabase db = store.getWritableDatabase();
+        String messageId = "android-window-compatibility-expiry";
+        assertTrue(store.enqueue(messageId, "desktop-peer", "window body", 1234L));
+
+        long openDeadline = System.currentTimeMillis() + 60_000L;
+        db.execSQL("INSERT INTO lan_outbox_targets(message_id,peer_id,status,last_endpoint) "
+                + "VALUES(?,?,?,?)",
+                new Object[]{messageId, "android-first-peer", "pending", "192.0.2.70:8888"});
+        db.execSQL("UPDATE lan_outbox SET state='discovery_pending',delivery_deadline_ms=? "
+                + "WHERE message_id=?", new Object[]{openDeadline, messageId});
+
+        assertTrue("the first peer is part of the still-open recipient window",
+                store.isDiscoveryPending(messageId));
+        assertTrue("an additional authenticated candidate may join before the fixed deadline",
+                store.setTargets(messageId, Collections.singletonList(
+                        new LanChatStore.Target("android-window-peer", "pending", 0,
+                                "192.0.2.71", 8888))));
+        assertEquals(2, store.loadTargets(messageId).size());
+        assertEquals("adding a candidate must not extend the original deadline", openDeadline,
+                scalarLong(db, "SELECT delivery_deadline_ms FROM lan_outbox WHERE message_id=?",
+                        messageId));
+
+        long expiredDeadline = System.currentTimeMillis() - 1L;
+        db.execSQL("UPDATE lan_outbox SET delivery_deadline_ms=? WHERE message_id=?",
+                new Object[]{expiredDeadline, messageId});
+        assertFalse("the fixed recipient window must now be closed",
+                store.isDiscoveryPending(messageId));
+
+        assertTrue("late cache-derived candidate is a durable no-op, not a storage retry",
+                store.setTargets(messageId, Collections.singletonList(
+                        new LanChatStore.Target("android-too-late", "pending", 0,
+                                "192.0.2.72", 8888))));
+        List<LanChatStore.Target> finalTargets = store.loadTargets(messageId);
+        assertEquals(2, finalTargets.size());
+        boolean latePeerFound = false;
+        for (LanChatStore.Target target : finalTargets) {
+            if ("android-too-late".equals(target.peerId)) latePeerFound = true;
+        }
+        assertFalse("late compatibility cache candidate must not become a recipient", latePeerFound);
+        assertEquals("the original absolute deadline must remain unchanged", expiredDeadline,
+                scalarLong(db, "SELECT delivery_deadline_ms FROM lan_outbox WHERE message_id=?",
+                        messageId));
+    }
+
+    private static long scalarLong(SQLiteDatabase db, String sql, String argument) {
+        Cursor cursor = db.rawQuery(sql, new String[]{argument});
+        try {
+            if (!cursor.moveToFirst()) throw new AssertionError("missing scalar query row");
+            return cursor.getLong(0);
+        } finally {
+            cursor.close();
+        }
+    }
+
+    @Test
     public void recentDeliverySummaryReflectsPartialAndCompleteDurableAcks() {
         Map<String, InetSocketAddress> routes = new java.util.LinkedHashMap<>();
         routes.put("android-a", new InetSocketAddress("192.0.2.10", 8888));
