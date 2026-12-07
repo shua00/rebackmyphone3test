@@ -12,8 +12,11 @@ class Server2ActivePeerDiscoveryUiTests(unittest.TestCase):
         source = SERVER.read_text(encoding="utf-8")
         self.assertIn("def request_active_peer_discovery()", source)
         self.assertIn("_ACTIVE_PEER_DISCOVERY_COOLDOWN_S = 5.0", source)
-        self.assertIn("send_startup_peer_beacon", source)
-        self.assertIn("_server_send_call(", source)
+        discovery_start = source.index("def request_active_peer_discovery():")
+        discovery_end = source.index("\ndef ", discovery_start + 1)
+        discovery = source[discovery_start:discovery_end]
+        self.assertIn("send_startup_peer_beacon", discovery)
+        self.assertIn("_server_send_call(", discovery)
         self.assertIn('elif "POST /api/discovery/refresh" in header_text:', source)
         self.assertIn("request_data.get(\"token\") != CONTROL_TOKEN", source)
         self.assertIn("refreshLanPeerDiscovery(false);", source)
