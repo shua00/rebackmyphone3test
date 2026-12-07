@@ -469,17 +469,24 @@ class LanP2PCoreTests(unittest.TestCase):
             ]
             ends = [value for value in end_candidates if value >= 0]
             listener = source[start:min(ends)] if ends else source[start:]
-            self.assertIn("while True:", listener, filename)
-            self.assertIn(f"{socket_name}.close()", listener, filename)
-            self.assertIn("finally:", listener, filename)
-            self.assertIn(f"{socket_name}.bind(", listener, filename)
             if filename == "server2.py":
-                recv_start = listener.index("except Exception as recv_err:")
+                self.assertIn("while not _PROCESS_SHUTDOWN_EVENT.is_set():", listener)
+                self.assertIn("_PROCESS_SHUTDOWN_EVENT.wait(retry_seconds)", listener)
+                recv_start = listener.index("except OSError as recv_err:")
                 recv_end = listener.index('if data[:1] == b"{"', recv_start)
                 recv_handler = listener[recv_start:recv_end]
-                self.assertIn("raise", recv_handler)
-                self.assertNotIn("continue", recv_handler)
-                self.assertNotIn("time.sleep(1)", recv_handler)
+                self.assertIn("raise recv_err", recv_handler)
+                self.assertNotIn("time.sleep(", listener)
+                self.assertIn("if UDP_LISTENER_SOCKET is udp_sock:", listener)
+                self.assertIn("udp_sock.close()", listener)
+            else:
+                self.assertIn("while True:", listener, filename)
+                self.assertIn(f"{socket_name}.close()", listener, filename)
+                self.assertIn("finally:", listener, filename)
+                self.assertIn(f"{socket_name}.bind(", listener, filename)
+                # These listeners already let recvfrom failures reach the outer
+                # exception handler, which closes the socket before the next bind.
+                self.assertNotIn("except Exception as recv_err:", listener)
             else:
                 # These listeners already let recvfrom failures reach the outer
                 # exception handler, which closes the socket before the next bind.
@@ -2257,9 +2264,13 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertIn("send_discovery_broadcast_with_retries(", chat_sender)
 
         server = (repo_root / "server2.py").read_text(encoding="utf-8")
-        server_start = server.index("def send_server2_v2_chat_from_outbox(")
-        server_end = server.index("\ndef udp_listener", server_start)
+        server_start = server.index("def _send_server2_v2_chat_from_outbox_unlocked(")
+        server_end = server.index("\ndef send_server2_v2_chat_from_outbox", server_start)
         server_sender = server[server_start:server_end]
+        wrapper_start = server_end + 1
+        wrapper_end = server.index("\n\n_V2_PACKET_DISPATCHER", wrapper_start)
+        wrapper = server[wrapper_start:wrapper_end]
+        self.assertIn("_server_send_call(", wrapper)
         self.assertIn("if fixed_target_ids:", server_sender)
         self.assertIn("send_outbox_to_active_peers(", server_sender)
         self.assertIn("attempts=1", server_sender)
@@ -2283,7 +2294,8 @@ class LanP2PCoreTests(unittest.TestCase):
             end = source.index("\ndef _handle_authenticated_v2_packet", start)
             replay = source[start:end]
             record = replay.index("attempt_admitted = mark_outgoing_attempt(")
-            send = replay.index("send_outgoing_packet(")
+            send_token = "send_outgoing_packet," if filename == "server2.py" else "send_outgoing_packet("
+            send = replay.index(send_token)
             self.assertLess(record, send, filename)
             self.assertIn("if not attempt_admitted:", replay[record:send], filename)
             self.assertIn("continue", replay[record:send], filename)
@@ -4094,6 +4106,8 @@ class LanP2PCoreTests(unittest.TestCase):
             self.assertIn("_V2_RECOVERY_WORKER_STARTED = False", supervisor, filename)
             if filename == "chat.py":
                 self.assertIn("shutdown_event.wait(1.0)", supervisor, filename)
+            elif filename == "server2.py":
+                self.assertIn("_PROCESS_SHUTDOWN_EVENT.wait(1.0)", supervisor, filename)
             else:
                 self.assertIn("time.sleep(1.0)", supervisor, filename)
 
@@ -4377,7 +4391,9 @@ class PythonFixedTargetImmediateDispatchTests(unittest.TestCase):
         for filename in ("rescue2.py", "chat.py", "server2.py"):
             with self.subTest(service=filename):
                 source = (repo_root / filename).read_text(encoding="utf-8")
-                self.assertIn("send_outgoing_packet(", source)
+                self.assertIn("send_outgoing_packet", source)
+                if filename == "server2.py":
+                    self.assertIn("_server_send_call(", source)
                 self.assertNotIn(
                     'sock.sendto(raw, (pending["endpoint_ip"], target_port))', source)
 
@@ -5521,8 +5537,9 @@ class LanPeerScopedRecoveryRegressionTests(unittest.TestCase):
             self.assertEqual(resume.count("chat_packet ="), 1)
             attempt_error = resume[resume.index("except LanP2PStorageError as e:", resume.index("attempt_admitted = mark_outgoing_attempt")):resume.index("if not attempt_admitted")]
             self.assertIn("_V2_RECOVERY_RETRY_PEERS.add(peer_id)", attempt_error)
+            send_token = "send_outgoing_packet," if filename == "server2.py" else "send_outgoing_packet("
             self.assertLess(resume.index("attempt_admitted = mark_outgoing_attempt"),
-                            resume.index("send_outgoing_packet("))
+                            resume.index(send_token))
 
 
 class LanP2PDiscoveryDispatchRecoveryTests(unittest.TestCase):
@@ -7805,6 +7822,7 @@ class PythonProductionFragmentSenderAndRecoveryTests(unittest.TestCase):
                         return 1
 
                     namespace = {
+                        "_server_send_call": lambda callback, *args, **kwargs: callback(*args, **kwargs),
                         db_name: "isolated-" + scope + ".sqlite3",
                         "PEER_NODE_ID": "local-" + scope,
                         "RESCUE_SECRET": "test-secret",
@@ -7964,6 +7982,7 @@ class PythonProductionFragmentSenderAndRecoveryTests(unittest.TestCase):
                     "mark_outgoing_attempt": mark_attempt,
                     "send_outgoing_packet": send_packet,
                     "send_outgoing_fragment_window": send_fragments,
+                    "_server_send_call": lambda callback, *args, **kwargs: callback(*args, **kwargs),
                     "_diag_event": lambda *args, **kwargs: None,
                     "_diag_exception": lambda *args, **kwargs: None,
                     "print": lambda *args, **kwargs: None,
@@ -8024,6 +8043,8 @@ class PythonRecoveryWorkerLifecycleTests(unittest.TestCase):
                 namespace = {
                     db_name: "isolated-" + filename + ".sqlite3",
                     "_V2_RECOVERY_WORKER_STARTED": False,
+                    "_V2_RECOVERY_WORKER_THREAD": None,
+                    "_PROCESS_SHUTDOWN_EVENT": threading.Event(),
                     "_V2_RECOVERY_SCHEMA_READY": False,
                     "_V2_RECOVERY_RETRY_LOCK": FakeLock(),
                     "ensure_outbox_retry_schema": lambda db: (_ for _ in ()).throw(
@@ -8078,6 +8099,8 @@ class PythonRecoveryWorkerLifecycleTests(unittest.TestCase):
                 namespace = {
                     db_name: "isolated-" + filename + ".sqlite3",
                     "_V2_RECOVERY_WORKER_STARTED": False,
+                    "_V2_RECOVERY_WORKER_THREAD": None,
+                    "_PROCESS_SHUTDOWN_EVENT": threading.Event(),
                     "_V2_RECOVERY_SCHEMA_READY": False,
                     "_V2_RECOVERY_RETRY_LOCK": FakeLock(),
                     "ensure_outbox_retry_schema": lambda db: None,
@@ -8122,6 +8145,12 @@ class PythonRecoveryWorkerLifecycleTests(unittest.TestCase):
 
                 namespace = {
                     "_V2_RECOVERY_WORKER_STARTED": True,
+                    "_V2_RECOVERY_WORKER_THREAD": None,
+                    "_PROCESS_SHUTDOWN_EVENT": type("ShutdownEvent", (), {
+                        "is_set": lambda self: False,
+                        "wait": lambda self, timeout=None: False,
+                    })(),
+                    "threading": __import__("threading"),
                     "_V2_RECOVERY_RETRY_LOCK": FakeLock(),
                     "_retry_deferred_v2_peer_recoveries": retry_loop,
                     "print_lock": FakeLock(),

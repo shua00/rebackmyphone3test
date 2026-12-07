@@ -1,4 +1,4 @@
-"""Probe server2 startup thread leakage when the HTTP bind fails."""
+"""Regression: primary TCP bind failure must not start any Server2 workers."""
 import os
 import socket
 import subprocess
@@ -10,15 +10,34 @@ from pathlib import Path
 
 
 class Server2BindFailureThreadLeakTests(unittest.TestCase):
-    def test_background_threads_survive_start_server_bind_failure(self):
+    def _free_port(self, kind=socket.SOCK_STREAM):
+        with socket.socket(socket.AF_INET, kind) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def _can_bind(self, port, kind=socket.SOCK_STREAM):
+        with socket.socket(socket.AF_INET, kind) as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+                return True
+            except OSError:
+                return False
+
+    def test_primary_bind_failure_does_not_start_background_workers(self):
         root = Path(__file__).resolve().parents[1]
+        health_port = self._free_port()
+        udp_port = self._free_port(socket.SOCK_DGRAM)
         with tempfile.TemporaryDirectory(prefix="ts-net-server2-bindfail-") as tmp:
             env = os.environ.copy()
-            env["TS_NET_REPO_ROOT"] = str(root)
-            env["TS_NET_TMP"] = tmp
+            env.update({
+                "TS_NET_REPO_ROOT": str(root),
+                "TS_NET_TMP": tmp,
+                "TS_NET_HEALTH_PORT": str(health_port),
+                "TS_NET_UDP_PORT": str(udp_port),
+            })
             script = textwrap.dedent(
                 """
-                import os, socket, sys, threading, time
+                import os, socket, sys, threading
                 from pathlib import Path
                 sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
                 import server2
@@ -28,69 +47,46 @@ class Server2BindFailureThreadLeakTests(unittest.TestCase):
                 occupied.bind(("127.0.0.1", 0))
                 occupied.listen(1)
                 server2.PORT = occupied.getsockname()[1]
+                server2.HEALTH_PORT = int(os.environ["TS_NET_HEALTH_PORT"])
+                server2.UDP_LISTEN_PORT = int(os.environ["TS_NET_UDP_PORT"])
+                server2.CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "server2-chat.sqlite3")
 
-                release = threading.Event()
-                entered = set()
-                lock = threading.Lock()
-                all_workers_entered = threading.Event()
-
-                def blocked(name):
-                    with lock:
-                        entered.add(name)
-                        if len(entered) == 4:
-                            all_workers_entered.set()
-                        Path(os.environ["TS_NET_TMP"], "entered.txt").write_text(
-                            ",".join(sorted(entered)), encoding="utf-8")
-                    release.wait(20)
-
-                server2.health_server = lambda: blocked("health")
-                server2.udp_listener = lambda: blocked("udp")
-                server2.offline_detector = lambda: blocked("offline")
-                server2.cmd_cleaner = lambda: blocked("cleaner")
-
-                # Preserve the real TCP socket and bind, but gate its creation
-                # until all four startup thread slots have entered their probes.
-                real_socket = socket.socket
-                def gated_socket(*args, **kwargs):
-                    if (args and args[0] == socket.AF_INET
-                            and len(args) > 1 and args[1] == socket.SOCK_STREAM):
-                        if not all_workers_entered.wait(5):
-                            raise RuntimeError("startup workers did not all enter")
-                    return real_socket(*args, **kwargs)
-                server2.socket.socket = gated_socket
-
-                result = server2.start_server()
+                server2.start_server()
                 alive = sorted(t.name for t in threading.enumerate()
                                if t is not threading.current_thread() and t.is_alive())
+                health_free = False
+                udp_free = False
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    try:
+                        probe.bind(("127.0.0.1", server2.HEALTH_PORT))
+                        health_free = True
+                    except OSError:
+                        pass
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                    try:
+                        probe.bind(("127.0.0.1", server2.UDP_LISTEN_PORT))
+                        udp_free = True
+                    except OSError:
+                        pass
                 Path(os.environ["TS_NET_TMP"], "result.txt").write_text(
-                    "result=%r\\nalive=%s\\nentered=%s\\n" %
-                    (result, ",".join(alive), ",".join(sorted(entered))),
-                    encoding="utf-8")
+                    "alive=%s\\nhealth_free=%s\\nudp_free=%s\\n" %
+                    (",".join(alive), health_free, udp_free), encoding="utf-8")
                 occupied.close()
                 """
             )
-            proc = subprocess.Popen(
+            result = subprocess.run(
                 [sys.executable, "-u", "-c", script],
-                cwd=tmp, env=env, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, text=True,
+                cwd=tmp, env=env, capture_output=True, text=True, timeout=8,
             )
-            try:
-                code = proc.wait(timeout=8)
-                output = proc.stdout.read() if proc.stdout else ""
-                if proc.stdout:
-                    proc.stdout.close()
-                self.assertEqual(0, code, "bind-failure child failed: " + output)
-                result = Path(tmp, "result.txt").read_text(encoding="utf-8")
-                self.assertIn("health", result)
-                self.assertIn("udp", result)
-                self.assertIn("offline", result)
-                self.assertIn("result=None", result)
-                alive_line = next(line for line in result.splitlines() if line.startswith("alive="))
-                self.assertGreaterEqual(alive_line.count("Thread-"), 4, result)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=5)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            report = Path(tmp, "result.txt").read_text(encoding="utf-8")
+            self.assertIn("alive=", report)
+            self.assertIn("health_free=True", report)
+            self.assertIn("udp_free=True", report)
+            self.assertNotIn("server2-", report)
+            self.assertNotIn("lan-v2-recovery-retry", report)
+            self.assertTrue(self._can_bind(health_port))
+            self.assertTrue(self._can_bind(udp_port, socket.SOCK_DGRAM))
 
 
 if __name__ == "__main__":
