@@ -28,7 +28,7 @@ import java.lang.reflect.Method;
 @RunWith(RobolectricTestRunner.class)
 public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
 
-    @Implements(value = ConnectivityManager.class, inheritImplementationMethods = true)
+    @Implements(ConnectivityManager.class)
     public static class FailingConnectivityManagerShadow extends ShadowConnectivityManager {
         static final int FAIL_NONE = 0;
         static final int FAIL_DEFAULT = 1;
