@@ -8685,7 +8685,10 @@ class WrappedSocket:
             raise OSError("injected first recvfrom failure")
         data, addr = self.real.recvfrom(size)
         if mode in ("generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and data == b"TRIGGER_FAIL":
-            raise OSError("injected generation rollover")
+            # These cases model a dead/invalid descriptor and must force a new
+            # Listener generation; transient errno-less receive errors are
+            # separately covered by the backoff/send-availability probes.
+            raise OSError(9, "injected generation rollover (EBADF)")
         return data, addr
     def sendto(self, data, addr):
         if self.closed:
