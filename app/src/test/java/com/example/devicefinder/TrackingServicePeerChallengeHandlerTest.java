@@ -625,6 +625,212 @@ public class TrackingServicePeerChallengeHandlerTest {
     }
 
     @Test
+    public void peerAckRevokedWhileRegistryMarkerSqliteTransactionBlockedCommitsOnlyPriorAdmission()
+            throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        DatagramSocket socket = null;
+        LanPathResourceOwner owner = null;
+        LanChatListenerRuntime.Lease lease = null;
+        android.database.sqlite.SQLiteDatabase blocker = null;
+        boolean blockerTransaction = false;
+        String nonce = "peer-ack-marker-race-" + System.nanoTime();
+        CountDownLatch challengeLatch = new CountDownLatch(1);
+        try {
+            Thread startup = (Thread) value(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanPathLifecycle lifecycle =
+                    (LanPathLifecycle) value(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+            LanChatPathRegistry registry =
+                    (LanChatPathRegistry) value(service, "lanChatPathRegistry");
+            LanDispatchGate gate = (LanDispatchGate) value(service, "lanDispatchGate");
+            LanChatStore store = (LanChatStore) value(service, "lanChatStore");
+            assertNotNull(store);
+            store.getWritableDatabase();
+
+            LanNetworkPath path = LanNetworkPath.localInterfaceCandidate(
+                    "peer-ack-marker-db-race-test",
+                    (Inet4Address) InetAddress.getByName("192.168.54.2"),
+                    24,
+                    (Inet4Address) InetAddress.getByName("192.168.54.255"));
+            lifecycle.reconcileCompletePlan(Collections.singletonList(path));
+            LanPathVersion version = lifecycle.versionFor(path.identity());
+            assertNotNull(version);
+            owner = new LanPathResourceOwner(version, lifecycle);
+
+            socket = new DatagramSocket(null);
+            socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            String fingerprint = path.diagnosticFingerprint();
+            lease = runtime.register(fingerprint, socket, version, owner);
+            LanChatDispatchContext context = LanChatDispatchContext.capture(
+                    runtime, socket, fingerprint, lease.generation);
+            assertNotNull(context);
+
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, CountDownLatch> pending =
+                    (ConcurrentHashMap<String, CountDownLatch>) value(service, "pendingPeerChallenges");
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, Object> pendingIngress =
+                    (ConcurrentHashMap<String, Object>) value(service, "pendingPeerChallengeIngress");
+            pending.put(nonce, challengeLatch);
+            Class<?> ingressType = Class.forName(
+                    "com.example.devicefinder.TrackingService$PendingPeerChallengeIngress");
+            Constructor<?> ingressConstructor =
+                    ingressType.getDeclaredConstructor(LanChatDispatchContext.class);
+            ingressConstructor.setAccessible(true);
+            pendingIngress.put(nonce, ingressConstructor.newInstance(context));
+
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, Long> routeVersions =
+                    (ConcurrentHashMap<String, Long>) value(service, "verifiedChatPeerRouteVersions");
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, InetSocketAddress> compatibilityRoutes =
+                    (ConcurrentHashMap<String, InetSocketAddress>) value(service, "verifiedChatPeers");
+            @SuppressWarnings("unchecked")
+            ConcurrentHashMap<String, Long> compatibilitySeen =
+                    (ConcurrentHashMap<String, Long>) value(service, "verifiedChatPeerSeen");
+
+            String senderPeerId = "peer-ack-marker-race-sender";
+            String peerIp = "192.168.54.30";
+            int peerPort = 8888;
+            String serviceInstanceId = (String) value(service, "serviceInstanceId");
+            Field secretField = TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+            JSONObject ack = LanP2pProtocol.create(
+                    "peer.ack", senderPeerId, "android", "android-main");
+            ack.put("reply_nonce", nonce);
+            ack.put("listen_port", peerPort);
+            ack.put("network_scope", "test-lan");
+            byte[] encoded = LanP2pProtocol.encode(ack, secret);
+            DatagramPacket packet = new DatagramPacket(encoded, encoded.length,
+                    InetAddress.getByName(peerIp), peerPort);
+
+            java.io.File databaseFile = service.getDatabasePath("lan_p2p_delivery.db");
+            assertTrue("service SQLite database must exist", databaseFile.isFile());
+
+            // Hold the Registry monitor after upsertPeer has committed. This gives the test
+            // a deterministic point to acquire a second-connection writer lock before the
+            // production worker enters markPeerRouteRegistryAdmitted().
+            synchronized (registry) {
+                service.handleSecondaryLanRealtimePacket(
+                        socket, packet, SystemClock.elapsedRealtime(), context);
+                assertTrue("control worker must finish upsert and reach Registry admission",
+                        awaitThreadFrame("LanChat-Control", LanChatPathRegistry.class.getName(),
+                                "recordVerifiedPeer", 5000L));
+                blocker = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        databaseFile.getAbsolutePath(), null,
+                        android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
+                blocker.beginTransaction();
+                blockerTransaction = true;
+                blocker.execSQL("INSERT OR REPLACE INTO lan_meta(key,value) "
+                        + "VALUES('test_peer_marker_lock','held')");
+            }
+
+            assertTrue("control worker must enter the real marker transaction while writer-locked",
+                    awaitThreadFrame("LanChat-Control", LanChatStore.class.getName(),
+                            "markPeerRouteRegistryAdmitted", 5000L));
+            assertEquals("Registry admission must already exist before the durable marker transaction",
+                    1, registry.getFreshPeerRouteBindings(
+                            senderPeerId, SystemClock.elapsedRealtime()).size());
+            assertTrue("Context must still be current before the test revokes it", context.isCurrent());
+            Thread.sleep(100L);
+            assertEquals("marker must remain uncommitted while the second SQLite writer holds the lock",
+                    1L, challengeLatch.getCount());
+
+            final LanPathResourceOwner retiringOwner = owner;
+            final LanChatListenerRuntime.Lease retiringLease = lease;
+            gate.withPathWrite(path.identity(), () -> {
+                assertTrue("test must revoke the exact Path Owner", retiringOwner.revoke());
+                assertTrue("test must remove the exact Listener Lease", runtime.remove(retiringLease));
+            });
+            assertFalse("ingress Context must be stale while the marker transaction is blocked",
+                    context.isCurrent());
+
+            blocker.setTransactionSuccessful();
+            blocker.endTransaction();
+            blockerTransaction = false;
+            blocker.close();
+            blocker = null;
+
+            java.util.concurrent.ExecutorService control =
+                    (java.util.concurrent.ExecutorService) value(service, "lanChatControlExecutor");
+            CountDownLatch controlBarrier = new CountDownLatch(1);
+            control.execute(controlBarrier::countDown);
+            assertTrue("peer.ack worker must finish after the marker transaction is released",
+                    controlBarrier.await(5L, TimeUnit.SECONDS));
+
+            android.database.Cursor cursor = store.getReadableDatabase().rawQuery(
+                    "SELECT endpoint_ip,endpoint_port,verified_route_admitted "
+                            + "FROM lan_peers WHERE peer_id=?",
+                    new String[]{senderPeerId});
+            try {
+                assertTrue("prior authenticated peer row must remain durable", cursor.moveToFirst());
+                assertEquals(peerIp, cursor.getString(0));
+                assertEquals(peerPort, cursor.getInt(1));
+                assertEquals("marker transaction may commit its prior Registry admission after revoke",
+                        1, cursor.getInt(2));
+            } finally {
+                cursor.close();
+            }
+            assertTrue("the exact durable admission tuple must remain recorded",
+                    store.hasFreshVerifiedPeerRoute(senderPeerId, peerIp, peerPort,
+                            System.currentTimeMillis(), fingerprint, lease.generation,
+                            serviceInstanceId));
+            assertTrue("revocation must remove the old Registry route",
+                    registry.getFreshPeerRouteBindings(
+                            senderPeerId, SystemClock.elapsedRealtime()).isEmpty());
+            assertFalse("old Listener Context cannot authorize a target after revoke",
+                    context.isCurrent());
+            assertFalse("late marker completion must not promote compatibility endpoint cache",
+                    compatibilityRoutes.containsKey(senderPeerId));
+            assertFalse("late marker completion must not allocate compatibility route version",
+                    routeVersions.containsKey(senderPeerId));
+            assertFalse("late marker completion must not update compatibility freshness",
+                    compatibilitySeen.containsKey(senderPeerId));
+            assertEquals("late marker completion must not release the challenge waiter",
+                    1L, challengeLatch.getCount());
+        } finally {
+            if (blockerTransaction && blocker != null) {
+                try {
+                    blocker.setTransactionSuccessful();
+                    blocker.endTransaction();
+                } catch (Exception ignored) { }
+            }
+            if (blocker != null) blocker.close();
+            final LanPathResourceOwner cleanupOwner = owner;
+            final LanChatListenerRuntime.Lease cleanupLease = lease;
+            if (cleanupOwner != null && cleanupLease != null) {
+                try {
+                    LanDispatchGate cleanupGate =
+                            (LanDispatchGate) value(service, "lanDispatchGate");
+                    LanChatListenerRuntime cleanupRuntime =
+                            (LanChatListenerRuntime) value(service, "lanChatListenerRuntime");
+                    cleanupGate.withPathWrite(cleanupLease.pathVersion.pathIdentity, () -> {
+                        cleanupOwner.revoke();
+                        cleanupRuntime.remove(cleanupLease);
+                    });
+                } catch (Exception ignored) { }
+            }
+            if (socket != null) socket.close();
+            try {
+                Method clear = TrackingService.class.getDeclaredMethod(
+                        "clearPendingPeerChallenge", String.class);
+                clear.setAccessible(true);
+                clear.invoke(service, nonce);
+            } catch (Exception ignored) { }
+            controller.destroy();
+        }
+    }
+
+    @Test
     public void lateRegistryAdmissionMarkerAfterRevokeCannotAuthorizeRetiredListener()
             throws Exception {
         ServiceController<TrackingService> controller =
