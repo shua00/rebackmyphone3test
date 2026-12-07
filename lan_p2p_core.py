@@ -167,6 +167,8 @@ class ProcessShutdownCoordinator:
         self._state = "RUNNING"
         self._report = None
         self._signal_handlers = {}
+        self._shutdown_complete = threading.Event()
+        self._shutdown_owner = None
 
     @property
     def state(self):
@@ -198,53 +200,83 @@ class ProcessShutdownCoordinator:
         return self._requested.wait(timeout)
 
     def shutdown(self, timeout_seconds=7.5):
+        """Execute cleanup once; callbacks must be short and non-blocking.
+
+        Python cannot pre-empt arbitrary blocked callback I/O. Overruns are
+        measured and reported instead of being presented as a hard deadline.
+        """
+        caller = threading.get_ident()
         with self._lock:
             if self._report is not None:
                 return dict(self._report)
-            if self._state == "STOPPED":
-                return dict(self._report or {})
-            self._state = "QUIESCING"
+            if self._shutdown_owner is not None:
+                if self._shutdown_owner == caller:
+                    return {"state": self._state, "in_progress": True,
+                            "timed_out": False, "errors": ("reentrant_shutdown_call",)}
+                waiter = self._shutdown_complete
+                owner = False
+            else:
+                self._shutdown_owner = caller
+                self._state = "QUIESCING"
+                waiter = self._shutdown_complete
+                owner = True
+        if not owner:
+            waiter.wait()
+            with self._lock:
+                return dict(self._report or {
+                    "state": self._state, "in_progress": True,
+                    "timed_out": True,
+                    "errors": ("shutdown_owner_did_not_publish_report",)})
 
         errors = []
         started = time.monotonic()
-        deadline = started + max(0.0, float(timeout_seconds))
+        budget = max(0.0, float(timeout_seconds))
+        deadline = started + budget
 
         def invoke(callback, label):
             if callback is None:
                 return
+            callback_started = time.monotonic()
             try:
                 callback()
             except Exception as exc:
                 errors.append(label + ":" + type(exc).__name__)
+            finally:
+                if time.monotonic() - callback_started > budget:
+                    errors.append(label + ":callback_overran_budget")
 
-        invoke(self._stop_accepting, "stop_accepting")
-        with self._lock:
-            self._state = "ADMISSION_CLOSED"
-        self._dispatcher.close_admission()
-
-        with self._lock:
-            self._state = "DRAINING"
-        drain_budget = max(0.0, deadline - time.monotonic())
-        dispatch_report = self._dispatcher.drain(drain_budget)
-        timed_out = bool(dispatch_report.get("timed_out"))
-
-        # Revoke all send authority before closing the underlying resources.
-        with self._lock:
-            self._state = "SEND_REVOKED"
-        invoke(self._revoke_sends, "revoke_sends")
-
-        invoke(self._close_resources, "close_resources")
-        with self._lock:
-            self._state = "RESOURCES_CLOSED"
-            self._report = {
-                "state": "STOPPED",
-                "dispatcher": dispatch_report,
-                "timed_out": timed_out,
-                "elapsed_seconds": max(0.0, time.monotonic() - started),
-                "errors": tuple(errors),
-            }
-            self._state = "STOPPED"
-            return dict(self._report)
+        try:
+            invoke(self._stop_accepting, "stop_accepting")
+            with self._lock:
+                self._state = "ADMISSION_CLOSED"
+            self._dispatcher.close_admission()
+            with self._lock:
+                self._state = "DRAINING"
+            dispatch_report = self._dispatcher.drain(
+                max(0.0, deadline - time.monotonic()))
+            timed_out = bool(dispatch_report.get("timed_out"))
+            with self._lock:
+                self._state = "SEND_REVOKED"
+            invoke(self._revoke_sends, "revoke_sends")
+            invoke(self._close_resources, "close_resources")
+            elapsed = max(0.0, time.monotonic() - started)
+            budget_exceeded = elapsed > budget
+            if budget_exceeded:
+                errors.append("shutdown:deadline_exceeded")
+            timed_out = bool(timed_out or budget_exceeded)
+            with self._lock:
+                self._state = "RESOURCES_CLOSED"
+                self._report = {
+                    "state": "STOPPED", "dispatcher": dispatch_report,
+                    "timed_out": timed_out, "budget_exceeded": budget_exceeded,
+                    "elapsed_seconds": elapsed, "budget_seconds": budget,
+                    "errors": tuple(errors)}
+                self._state = "STOPPED"
+                return dict(self._report)
+        finally:
+            with self._lock:
+                self._shutdown_owner = None
+                self._shutdown_complete.set()
 
 
 def _safe_rollback(conn):
