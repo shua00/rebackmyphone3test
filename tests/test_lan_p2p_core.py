@@ -4463,12 +4463,12 @@ class PythonFixedTargetImmediateDispatchTests(unittest.TestCase):
             release_put.set()
             submitter.join(1)
             self.assertFalse(submitter.is_alive())
-            self.assertTrue(submit_result.get("accepted"),
-                            "submit currently reports success after close won the race")
-            self.assertEqual(1, message_queue.qsize(),
-                             "the accepted packet is stranded after all workers exited")
+            self.assertFalse(submit_result.get("accepted"),
+                             "submit must be rejected when close wins the admission race")
+            self.assertEqual(0, message_queue.qsize(),
+                             "closed dispatcher must not retain a stranded queue item")
             self.assertEqual([], handled,
-                             "no worker remains to process the packet accepted after close")
+                             "no packet may be accepted after all workers exited")
         finally:
             release_put.set()
             submitter.join(1)
@@ -4498,15 +4498,36 @@ class PythonFixedTargetImmediateDispatchTests(unittest.TestCase):
             self.assertTrue(dispatcher.submit(
                 {"type": "chat.message", "id": "in-flight"}, None, None))
             self.assertTrue(handler_started.wait(1))
-            dispatcher.close(timeout_seconds=0.01)
+            report = dispatcher.close(timeout_seconds=0.01)
             self.assertTrue(any(worker.is_alive() for worker in dispatcher._workers),
                             "close timeout is not a guarantee that in-flight work has drained")
+            self.assertTrue(report["timed_out"])
+            self.assertEqual(1, report["in_flight"])
+            self.assertGreater(report["workers_alive"], 0)
         finally:
             release_handler.set()
             for worker in dispatcher._workers:
                 worker.join(1)
         self.assertEqual([{"type": "chat.message", "id": "in-flight"}], handled)
         self.assertTrue(all(not worker.is_alive() for worker in dispatcher._workers))
+
+
+    def test_bounded_dispatcher_close_report_is_complete_after_drain(self):
+        from lan_p2p_core import BoundedPacketDispatcher
+        handled = []
+        dispatcher = BoundedPacketDispatcher(
+            lambda envelope, sock, addr: handled.append(envelope),
+            "shutdown-report", ack_capacity=1, peer_capacity=1, message_capacity=1)
+        self.assertTrue(dispatcher.submit({"type": "chat.message", "id": "done"}, None, None))
+        report = dispatcher.close(timeout_seconds=1)
+        self.assertFalse(report["timed_out"])
+        self.assertEqual(1, report["accepted"])
+        self.assertEqual(1, report["completed"])
+        self.assertEqual(0, report["in_flight"])
+        self.assertEqual(0, report["queue_depth"])
+        self.assertEqual(0, report["workers_alive"])
+        self.assertFalse(dispatcher.submit({"type": "chat.message", "id": "late"}, None, None))
+        self.assertEqual(1, dispatcher.shutdown_report()["rejected_after_close"])
 
     def test_all_python_udp_listeners_dispatch_authenticated_packets_off_receive_loop(self):
         repo_root = Path(__file__).resolve().parents[1]

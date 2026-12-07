@@ -24,12 +24,8 @@ class LanP2PStorageError(RuntimeError):
 
 
 class BoundedPacketDispatcher:
-    """Bounded ACK, peer-control, and chat-message lanes for authenticated LAN packets.
+    """Bounded packet lanes with linearizable admission and observable shutdown."""
 
-    ACK work cannot queue behind peer discovery or durable chat-message writes.
-    Peer hello/ack retain FIFO ordering in their own lane. Full queues reject the
-    datagram; existing message IDs, duplicate ACKs, and nonce challenges recover it.
-    """
     PEER_PACKET_TYPES = frozenset(("peer.hello", "peer.ack"))
 
     def __init__(self, handler, name, on_error=None, ack_capacity=64,
@@ -44,45 +40,53 @@ class BoundedPacketDispatcher:
         self._ack_queue = queue.Queue(maxsize=int(ack_capacity))
         self._peer_queue = queue.Queue(maxsize=int(peer_capacity))
         self._message_queue = queue.Queue(maxsize=int(message_capacity))
-        self._start_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._workers = []
         self._closed = threading.Event()
+        self._accepted = 0
+        self._completed = 0
+        self._rejected_after_close = 0
+        self._in_flight = 0
 
-    def _start_workers(self):
-        with self._start_lock:
-            if self._closed.is_set():
-                return False
-            if not self._workers:
-                for lane, target_queue in (
-                        ("ack", self._ack_queue),
-                        ("peer", self._peer_queue),
-                        ("message", self._message_queue)):
-                    worker = threading.Thread(
-                        target=self._run_lane,
-                        args=(target_queue, lane),
-                        daemon=True,
-                        name="lan-p2p-" + self._name + "-" + lane)
-                    self._workers.append(worker)
-                    worker.start()
-            return True
+    def _start_workers_locked(self):
+        if self._closed.is_set():
+            return False
+        if not self._workers:
+            for lane, target_queue in (
+                    ("ack", self._ack_queue),
+                    ("peer", self._peer_queue),
+                    ("message", self._message_queue)):
+                worker = threading.Thread(
+                    target=self._run_lane, args=(target_queue, lane),
+                    daemon=True, name="lan-p2p-" + self._name + "-" + lane)
+                self._workers.append(worker)
+                worker.start()
+        return True
 
     def submit(self, envelope, sock, addr):
-        if not isinstance(envelope, dict) or self._closed.is_set():
+        if not isinstance(envelope, dict):
             return False
-        if not self._start_workers():
-            return False
-        packet_type = envelope.get("type")
-        if packet_type in ("chat.ack", "chat.fragment.ack"):
-            target_queue = self._ack_queue
-        elif packet_type in self.PEER_PACKET_TYPES:
-            target_queue = self._peer_queue
-        else:
-            target_queue = self._message_queue
-        try:
-            target_queue.put_nowait((envelope, sock, addr))
+        # Closed check, worker startup, and enqueue share one linearization lock.
+        with self._state_lock:
+            if self._closed.is_set():
+                self._rejected_after_close += 1
+                return False
+            if not self._start_workers_locked():
+                self._rejected_after_close += 1
+                return False
+            packet_type = envelope.get("type")
+            if packet_type in ("chat.ack", "chat.fragment.ack"):
+                target_queue = self._ack_queue
+            elif packet_type in self.PEER_PACKET_TYPES:
+                target_queue = self._peer_queue
+            else:
+                target_queue = self._message_queue
+            try:
+                target_queue.put_nowait((envelope, sock, addr))
+            except queue.Full:
+                return False
+            self._accepted += 1
             return True
-        except queue.Full:
-            return False
 
     def _run_lane(self, target_queue, lane):
         while not self._closed.is_set() or not target_queue.empty():
@@ -90,6 +94,8 @@ class BoundedPacketDispatcher:
                 item = target_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
+            with self._state_lock:
+                self._in_flight += 1
             try:
                 envelope, sock, addr = item
                 self._handler(envelope, sock, addr)
@@ -101,11 +107,43 @@ class BoundedPacketDispatcher:
                         pass
             finally:
                 target_queue.task_done()
+                with self._state_lock:
+                    self._in_flight -= 1
+                    self._completed += 1
+
+    def close_admission(self):
+        """Close process-level packet admission; Listener rebind must not call this."""
+        with self._state_lock:
+            self._closed.set()
+
+    def shutdown_report(self, timed_out=False):
+        with self._state_lock:
+            queues = (self._ack_queue, self._peer_queue, self._message_queue)
+            queue_depth = sum(target.qsize() for target in queues)
+            workers_alive = sum(1 for worker in self._workers if worker.is_alive())
+            return {
+                "accepted": self._accepted,
+                "completed": self._completed,
+                "rejected_after_close": self._rejected_after_close,
+                "cancelled": 0,
+                "in_flight": self._in_flight,
+                "queue_depth": queue_depth,
+                "workers_alive": workers_alive,
+                "timed_out": bool(timed_out or workers_alive or queue_depth or self._in_flight),
+            }
+
+    def drain(self, timeout_seconds=1.0):
+        """Drain accepted work against one shared monotonic deadline."""
+        self.close_admission()
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        for worker in tuple(self._workers):
+            worker.join(max(0.0, deadline - time.monotonic()))
+        return self.shutdown_report()
 
     def close(self, timeout_seconds=1.0):
-        self._closed.set()
-        for worker in self._workers:
-            worker.join(max(0.0, float(timeout_seconds)))
+        """Compatibility API: close admission, drain boundedly, return actual outcome."""
+        self.close_admission()
+        return self.drain(timeout_seconds)
 
 def _safe_rollback(conn):
     """Best-effort rollback that never masks the original storage failure."""
