@@ -80,22 +80,17 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
     def test_chat_real_http_and_udp_listeners_exit_on_sigint_process_shutdown(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
         script = """
-            import os, sys, threading
+            import os, sys
             sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
             import chat
-            from http.server import HTTPServer
             chat.WEB_PORT = int(os.environ["TS_NET_TCP"])
             chat.UDP_PORT = int(os.environ["TS_NET_UDP"])
             chat.CHAT_DB = os.path.join(os.environ["TS_NET_TMP"], "chat.sqlite3")
+            chat.is_server2_running = lambda: False
             chat._start_v2_recovery_retry_worker = lambda: None
             chat.send_startup_peer_beacon = lambda *a, **k: False
             chat.get_subnet_broadcasts = lambda: ()
-            threading.Thread(target=chat.udp_listener, daemon=True).start()
-            server = HTTPServer(("127.0.0.1", chat.WEB_PORT), chat.RequestHandler)
-            try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
+            chat._run_service()
         """
         self._run_child(script, (tcp, udp), signal.SIGINT)
 
@@ -129,24 +124,22 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
 
 
 
-    def test_chat_real_http_and_udp_listeners_are_reclaimed_by_os_after_sigterm(self):
+    def test_chat_real_http_and_udp_listeners_exit_gracefully_on_sigterm(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
         script = """
-            import os, sys, threading
+            import os, sys
             sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
             import chat
-            from http.server import HTTPServer
             chat.WEB_PORT = int(os.environ["TS_NET_TCP"])
             chat.UDP_PORT = int(os.environ["TS_NET_UDP"])
             chat.CHAT_DB = os.path.join(os.environ["TS_NET_TMP"], "chat-sigterm.sqlite3")
+            chat.is_server2_running = lambda: False
             chat._start_v2_recovery_retry_worker = lambda: None
             chat.send_startup_peer_beacon = lambda *a, **k: False
             chat.get_subnet_broadcasts = lambda: ()
-            threading.Thread(target=chat.udp_listener, daemon=True).start()
-            server = HTTPServer(("127.0.0.1", chat.WEB_PORT), chat.RequestHandler)
-            server.serve_forever()
+            chat._run_service()
         """
-        self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=-signal.SIGTERM)
+        self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=0)
 
     def test_rescue2_real_log_and_udp_listeners_are_reclaimed_by_os_after_sigterm(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)

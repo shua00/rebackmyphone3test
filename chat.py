@@ -38,9 +38,20 @@ _V2_RECOVERY_INFLIGHT = set()
 _V2_RECOVERY_WORKER_STARTED = False
 _V2_RECOVERY_SCHEMA_READY = False
 
+# Process-level lifecycle state. Ordinary UDP listener rebinds must not close
+# the process-owned dispatcher or permanently revoke sends.
+_PROCESS_SHUTDOWN_EVENT = threading.Event()
+_CHAT_SEND_LOCK = threading.RLock()
+_CHAT_SENDS_ALLOWED = True
+_UDP_LISTENER_THREAD = None
+_V2_RECOVERY_WORKER_THREAD = None
+_HTTP_SERVER = None
+_PROCESS_SHUTDOWN_COORDINATOR = None
+_SHUTDOWN_THREAD_REPORT = {}
+
 
 RESCUE_SECRET = "your_private_secret_key"  # ⚠️ 必须与手机端一致
-from lan_p2p_core import LanP2PStorageError, assemble_chat_fragments, store_incoming_chat_fragment, load_incoming_chat_fragments, record_outgoing_fragment_ack, load_outgoing_fragment_targets_for_peer, send_outgoing_fragment_window, build_authenticated_chat_fragment_packets, send_discovery_fragment_window, build_chat_discovery_destinations, max_peer_id_budget_probe, load_stable_peer_id, record_peer, decode_packet, encode_packet, persist_outgoing_message, acknowledge_outgoing_message, load_pending_outgoing_for_peer, mark_outgoing_attempt, send_outgoing_packet, BoundedPacketDispatcher, list_known_peers, peer_endpoint_matches, outgoing_ack_endpoint_matches, list_known_peer_snapshot, send_startup_peer_beacon, complete_peer_challenge, send_directed_peer_challenge, validate_incoming_message_claim, is_outgoing_discovery_pending, send_outbox_to_active_peers, send_broadcast_packet_with_retries, send_discovery_broadcast_with_retries, load_active_pending_targets, begin_outgoing_discovery_window, ensure_outbox_retry_schema, prepare_outgoing_peer_recovery, next_peer_recovery_eligible_at_ms, list_due_outgoing_peers, packet_service_identity_matches
+from lan_p2p_core import LanP2PStorageError, assemble_chat_fragments, store_incoming_chat_fragment, load_incoming_chat_fragments, record_outgoing_fragment_ack, load_outgoing_fragment_targets_for_peer, send_outgoing_fragment_window, build_authenticated_chat_fragment_packets, send_discovery_fragment_window, build_chat_discovery_destinations, max_peer_id_budget_probe, load_stable_peer_id, record_peer, decode_packet, encode_packet, persist_outgoing_message, acknowledge_outgoing_message, load_pending_outgoing_for_peer, mark_outgoing_attempt, send_outgoing_packet, BoundedPacketDispatcher, ProcessShutdownCoordinator, list_known_peers, peer_endpoint_matches, outgoing_ack_endpoint_matches, list_known_peer_snapshot, send_startup_peer_beacon, complete_peer_challenge, send_directed_peer_challenge, validate_incoming_message_claim, is_outgoing_discovery_pending, send_outbox_to_active_peers, send_broadcast_packet_with_retries, send_discovery_broadcast_with_retries, load_active_pending_targets, begin_outgoing_discovery_window, ensure_outbox_retry_schema, prepare_outgoing_peer_recovery, next_peer_recovery_eligible_at_ms, list_due_outgoing_peers, packet_service_identity_matches
 PEER_NODE_ID = load_stable_peer_id(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.sqlite3"), "chat.py")
 SERVER2_URL = "http://127.0.0.1:8080"      # server2.py 的地址
 # ==========================================
@@ -240,6 +251,13 @@ def broadcast_chat_message(payload_str):
 
 def send_chat_v2(body, display_name, message_id):
     """Durable standalone chat sender; ACKs return to the bound 8890 listener."""
+    with _CHAT_SEND_LOCK:
+        if not _CHAT_SENDS_ALLOWED or _PROCESS_SHUTDOWN_EVENT.is_set():
+            return False
+        return _send_chat_v2_admitted(body, display_name, message_id)
+
+
+def _send_chat_v2_admitted(body, display_name, message_id):
     # Fixed recipient set includes previously known devices even when their lease expired.
     peer_snapshot = list_known_peer_snapshot(CHAT_DB, "chat.py")
     target_ids = [peer["peer_id"] for peer in peer_snapshot]
@@ -352,6 +370,8 @@ def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
                     _V2_RECOVERY_RETRY_PEERS.add(peer_id)
             return
         for pending in pending_rows:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                return
             chat_packet = {"type": "chat.message", "sender_peer_id": PEER_NODE_ID,
                            "sender_peer_type": "chat.py", "service_id": PEER_NODE_ID,
                            "target_peer_id": peer_id, "message_id": pending["message_id"],
@@ -423,6 +443,8 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
             print(f"⚠️ chat.py fragment window load failed: {type(exc).__name__}")
         return
     for row in rows:
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            return
         endpoint_ip = row.get("endpoint_ip") or ""
         endpoint_port = int(row.get("endpoint_port") or 0)
         if (not endpoint_ip or endpoint_port not in (8887, 8888, 8889, 8890)) and fallback_addr:
@@ -444,9 +466,11 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
 def _retry_deferred_v2_peer_recoveries():
     """One process-wide worker handles ACK-timeout retries and deferred storage failures."""
     global _V2_RECOVERY_SCHEMA_READY
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.is_set():
         _V2_RECOVERY_WAKE_EVENT.wait(1.0)
         _V2_RECOVERY_WAKE_EVENT.clear()
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            return
         if not _V2_RECOVERY_SCHEMA_READY:
             try:
                 ensure_outbox_retry_schema(CHAT_DB)
@@ -454,7 +478,8 @@ def _retry_deferred_v2_peer_recoveries():
             except Exception as exc:
                 with print_lock:
                     print(f"⚠️ chat.py LAN retry schema initialization still deferred: {type(exc).__name__}")
-                time.sleep(4)
+                if _PROCESS_SHUTDOWN_EVENT.wait(4):
+                    return
                 continue
         with _V2_RECOVERY_RETRY_LOCK:
             recovery_event_peers = set(_V2_RECOVERY_RETRY_PEERS)
@@ -486,6 +511,8 @@ def _retry_deferred_v2_peer_recoveries():
                 print(f"⚠️ chat.py LAN recovery retry scan deferred: {type(exc).__name__}")
             continue
         for fragment_peer_id in fragment_window_peers:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                return
             peer = known_peers.get(fragment_peer_id)
             fallback_addr = ((peer["endpoint_ip"], int(peer.get("endpoint_port") or 0))
                              if peer and peer.get("endpoint_ip") else None)
@@ -494,6 +521,8 @@ def _retry_deferred_v2_peer_recoveries():
         with _V2_RECOVERY_RETRY_LOCK:
             _V2_RECOVERY_RETRY_PEERS.update(unresolved_recovery_peers)
         for peer_id in pending_peer_ids:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                return
             peer = known_peers.get(peer_id)
             if not peer or not peer.get("endpoint_ip"):
                 _advance_v2_fragment_windows(sock, peer_id, retry_round=True)
@@ -521,15 +550,15 @@ def _run_v2_recovery_retry_worker():
     """Supervise the long-lived retry loop so transient failures do not strand the worker."""
     global _V2_RECOVERY_WORKER_STARTED
     try:
-        while True:
+        while not _PROCESS_SHUTDOWN_EVENT.is_set():
             try:
                 _retry_deferred_v2_peer_recoveries()
             except Exception as exc:
                 with print_lock:
                     print(f"⚠️ chat.py LAN recovery worker recovered from unexpected failure: {type(exc).__name__}")
-            # The retry loop is expected to block forever; a return is treated as
-            # an unexpected exit and restarted after a bounded pause.
-            time.sleep(1.0)
+            # Restart only while the process is live; shutdown wakes this wait.
+            if _PROCESS_SHUTDOWN_EVENT.wait(1.0):
+                break
     finally:
         # BaseException / interpreter shutdown must not leave a stale singleton flag.
         with _V2_RECOVERY_RETRY_LOCK:
@@ -538,7 +567,9 @@ def _run_v2_recovery_retry_worker():
 
 def _start_v2_recovery_retry_worker():
     """Start one worker even if schema migration is temporarily locked; it retries migration."""
-    global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_SCHEMA_READY
+    global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_SCHEMA_READY, _V2_RECOVERY_WORKER_THREAD
+    if _PROCESS_SHUTDOWN_EVENT.is_set():
+        return
     try:
         ensure_outbox_retry_schema(CHAT_DB)
         _V2_RECOVERY_SCHEMA_READY = True
@@ -552,6 +583,7 @@ def _start_v2_recovery_retry_worker():
         _V2_RECOVERY_WORKER_STARTED = True
     worker = threading.Thread(target=_run_v2_recovery_retry_worker, daemon=True,
                                name="lan-v2-recovery-retry")
+    _V2_RECOVERY_WORKER_THREAD = worker
     try:
         worker.start()
     except Exception:
@@ -736,12 +768,14 @@ _V2_PACKET_DISPATCHER = BoundedPacketDispatcher(
 
 
 def udp_listener():
+    """Own the UDP receive loop; process shutdown leaves its socket for final close."""
     global UDP_LISTENER_SOCKET
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.is_set():
         udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try:
+            udp_sock.settimeout(0.5)
             udp_sock.bind(('0.0.0.0', UDP_PORT))
             UDP_LISTENER_SOCKET = udp_sock
             _start_v2_recovery_retry_worker()
@@ -754,31 +788,39 @@ def udp_listener():
                 db_path=CHAT_DB, receiver_scope="chat.py")
             print(f"🎧 UDP 监听已启动 (端口 {UDP_PORT})，等待对讲机消息...")
             print(f"📡 chat.py startup peer beacon sent={announced}")
-            while True:
-                # [B2] 1024 → 4096，避免长消息被 UDP 层截断
-                data, addr = udp_sock.recvfrom(4096)
+            while not _PROCESS_SHUTDOWN_EVENT.is_set():
+                try:
+                    data, addr = udp_sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
                 if data[:1] == b"{":
                     try: envelope = decode_packet(data, RESCUE_SECRET)
                     except ValueError: envelope = None
                     if envelope is not None:
                         if not _V2_PACKET_DISPATCHER.submit(envelope, udp_sock, addr):
                             print("⚠️ chat.py LAN packet queue full; sender retry required: " + str(envelope.get("type")))
-                        continue
         except OSError as e:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                break
             if e.errno in (98, 10048) or "Address already in use" in str(e):
                 print(f"❌ UDP {UDP_PORT} 暂时被占用，10s 后重试: {e}")
-                time.sleep(10)
+                _PROCESS_SHUTDOWN_EVENT.wait(10)
             else:
                 print(f"❌ UDP 监听异常，5s 后重试: {e}")
-                time.sleep(5)
+                _PROCESS_SHUTDOWN_EVENT.wait(5)
         except Exception as e:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                break
             print(f"❌ UDP 监听异常，5s 后重试: {e}")
-            time.sleep(5)
+            _PROCESS_SHUTDOWN_EVENT.wait(5)
         finally:
-            if UDP_LISTENER_SOCKET is udp_sock:
-                UDP_LISTENER_SOCKET = None
-            try: udp_sock.close()
-            except Exception: pass
+            # Keep the bound process-owned socket alive until Dispatcher drain.
+            # A socket that never became the active listener must always be closed.
+            if not _PROCESS_SHUTDOWN_EVENT.is_set() or UDP_LISTENER_SOCKET is not udp_sock:
+                if UDP_LISTENER_SOCKET is udp_sock:
+                    UDP_LISTENER_SOCKET = None
+                try: udp_sock.close()
+                except Exception: pass
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -807,6 +849,16 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(HTML_PAGE.encode('utf-8'))
 
     def do_POST(self):
+        with _CHAT_SEND_LOCK:
+            if not _CHAT_SENDS_ALLOWED or _PROCESS_SHUTDOWN_EVENT.is_set():
+                self.send_response(503)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"status":"shutting_down"}')
+                return
+            self._do_post_admitted()
+
+    def _do_post_admitted(self):
         if self.path == '/send':
             # [F2] json.loads 加保护，非法 body 不再抛 500
             try:
@@ -890,7 +942,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         pass
 
 
-if __name__ == '__main__':
+def _run_service():
+    """Run chat.py with one process-level shutdown path for SIGTERM and Ctrl-C."""
+    global PROXY_MODE, _UDP_LISTENER_THREAD, _HTTP_SERVER
+    global _PROCESS_SHUTDOWN_COORDINATOR, _CHAT_SENDS_ALLOWED
+
+    _PROCESS_SHUTDOWN_EVENT.clear()
+    _V2_RECOVERY_WAKE_EVENT.clear()
+    _CHAT_SENDS_ALLOWED = True
     PROXY_MODE = is_server2_running()
 
     print("=" * 50)
@@ -905,12 +964,66 @@ if __name__ == '__main__':
         print(f"   自行监听 UDP {UDP_PORT}，向 8888/8889/8890 发送子网+全局广播")
         subnet = get_subnet_broadcast()
         print(f"   当前子网广播地址: {subnet if subnet != '255.255.255.255' else '(未检测到内网 IP，仅全局广播)'}")
-        threading.Thread(target=udp_listener, daemon=True).start()
+        _UDP_LISTENER_THREAD = threading.Thread(
+            target=udp_listener, daemon=True, name="chat-udp-listener")
+        _UDP_LISTENER_THREAD.start()
     print(f"👉 浏览器访问: http://127.0.0.1:{WEB_PORT}")
     print("=" * 50)
 
     server = HTTPServer(('0.0.0.0', WEB_PORT), RequestHandler)
+    server.timeout = 0.5
+    _HTTP_SERVER = server
+    thread_report = {}
+
+    def stop_accepting():
+        _PROCESS_SHUTDOWN_EVENT.set()
+        _V2_RECOVERY_WAKE_EVENT.set()
+
+    def revoke_sends():
+        global _CHAT_SENDS_ALLOWED
+        with _CHAT_SEND_LOCK:
+            _CHAT_SENDS_ALLOWED = False
+
+    def close_resources():
+        global UDP_LISTENER_SOCKET, _HTTP_SERVER
+        # Listener loops have already been asked to stop and the dispatcher has
+        # drained. Join them before closing the shared UDP socket.
+        for name, worker in (("udp_listener", _UDP_LISTENER_THREAD),
+                             ("recovery_worker", _V2_RECOVERY_WORKER_THREAD)):
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(timeout=1.0)
+                thread_report[name] = {
+                    "alive_after_join": worker.is_alive(),
+                    "join_timeout_seconds": 1.0}
+        server.server_close()
+        sock = UDP_LISTENER_SOCKET
+        UDP_LISTENER_SOCKET = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        _HTTP_SERVER = None
+
+    coordinator = ProcessShutdownCoordinator(
+        _V2_PACKET_DISPATCHER, stop_accepting=stop_accepting,
+        revoke_sends=revoke_sends, close_resources=close_resources)
+    _PROCESS_SHUTDOWN_COORDINATOR = coordinator
+    import signal
+    previous_sigterm_handler = coordinator.install_sigterm_handler()
     try:
-        server.serve_forever()
+        while not coordinator.wait_for_request(timeout=server.timeout):
+            server.handle_request()
     except KeyboardInterrupt:
-        print("\n👋 退出。")
+        coordinator.request_shutdown("keyboard_interrupt")
+    finally:
+        report = coordinator.shutdown(timeout_seconds=7.5)
+        report["threads"] = thread_report
+        print("chat.py shutdown report: " + json.dumps(report, sort_keys=True))
+        signal.signal(signal.SIGTERM, previous_sigterm_handler)
+        _PROCESS_SHUTDOWN_COORDINATOR = None
+        _HTTP_SERVER = None
+
+
+if __name__ == '__main__':
+    _run_service()
