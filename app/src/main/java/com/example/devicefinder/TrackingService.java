@@ -5148,6 +5148,20 @@ public class TrackingService extends Service implements LocationListener {
         }
     }
 
+    /**
+     * Diagnostic label for the active Network. VPN takes precedence over any underlying
+     * transport bits exposed in the same capability snapshot; this label does not select
+     * or authorize a LAN socket path.
+     */
+    static String classifyNetworkTransport(
+            boolean vpn, boolean wifi, boolean cellular, boolean ethernet) {
+        if (vpn) return "VPN";
+        if (wifi) return "WIFI";
+        if (cellular) return "MOBILE";
+        if (ethernet) return "ETHERNET";
+        return "OTHER";
+    }
+
     private JSONObject buildNetworkSnapshot() {
         JSONObject out = new JSONObject();
         try {
@@ -5164,10 +5178,11 @@ public class TrackingService extends Service implements LocationListener {
             }
             String transport = "OFFLINE";
             if (caps != null) {
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transport = "WIFI";
-                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transport = "MOBILE";
-                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transport = "ETHERNET";
-                else transport = "OTHER";
+                transport = classifyNetworkTransport(
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
             } else if (cm != null) {
                 NetworkInfo ni = cm.getActiveNetworkInfo();
                 if (ni != null && ni.isConnected()) {
