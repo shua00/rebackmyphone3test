@@ -220,3 +220,26 @@
 - 同路径 Socket 替换与跨 Generation 替换也必须分别覆盖；不能把 Service Destroy 的旧 Socket 测试外推为 rebind/replacement 证明。
 
 Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`；本节不构成 TS-NET-01 Exit。
+
+
+## 11. Path Owner revoke 与最终 UDP sender gate 动态竞态（2026-12-08）
+
+### 11.1 新增测试
+
+- 测试：`TrackingServiceLifecycleTest.pathOwnerRevocationWhileFinalSenderWaitsOnPathGateSuppressesUdpSend`。
+- 使用真实 TrackingService 创建的 secondary Listener Instance、实际 UDP Socket、Runtime Lease 和捕获的 `LanChatDispatchContext`。
+- 测试先持有该 Path 的 write gate，再启动生产 `LanChatPathDatagramSender`；确认发送线程已阻塞在最终 Path read gate 后，撤销该 Instance 的精确 Resource Owner，随后释放 write gate。
+- 断言发送线程以 `SocketException` 被拒绝，loopback UDP receiver 在超时窗口内没有收到任何 datagram。该测试不是只检查 `isCurrent()`；它观察实际发送线程到达最终 gate，并以接收计数证明没有 UDP 包发出。
+
+### 11.2 CI
+
+- 代码提交：`cfa3723ff27ede1e51ff08c4c555bc5bef5ae89a`。
+- CI Run [47924159684](https://github.com/shua00/rebackmyphone3test/actions/runs/47924159684)：最终 `success`，8/8 Jobs 成功。
+- Android `testDebugUnitTest`、Debug APK、Release APK 均成功；Python 650 tests / 1 skipped；Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型均成功。
+- 前一轮 Run [47923735430](https://github.com/shua00/rebackmyphone3test/actions/runs/47923735430) 的 Android 编译失败是测试代码把 void `withPathWrite()` 当作 boolean 使用；已修正调用形式，最终提交 Run 通过。
+
+### 11.3 证据边界
+
+- 本测试动态证明：当同一路径的精确 Resource Owner 在发送线程等待最终 Path gate 时被撤销，生产 sender 不会对该旧 Socket 发出 UDP 数据报。
+- 本测试没有驱动 `advanceLanChatFragmentWindow()` 完整执行，也没有在 `loadPending()` 中间撤销 Listener；因此不能替代 §10 所述 TrackingService Fragment continuation → Store read → final sender 的端到端 TOCTOU 测试。
+- 同路径 Socket 替换、跨 Generation 替换，以及 Fragment ACK / 最终 Chat ACK 发送权限隔离仍需分别核实。当前关闭的是“最终 sender gate 对已撤销 Resource Owner 的实际 UDP 发包”这一窄项，不是全部 continuation 竞态。
