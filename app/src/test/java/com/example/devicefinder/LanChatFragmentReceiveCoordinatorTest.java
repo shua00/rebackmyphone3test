@@ -271,7 +271,7 @@ public class LanChatFragmentReceiveCoordinatorTest {
 
     @Test public void ingressRevokedDuringInboxCommitKeepsInboxAndCompletionProbeRecoversFinalAck()
             throws Exception {
-        String body = repeat('h', 601);
+        String body = repeat('h', 600);
         List<LanP2pFragments.Fragment> parts = LanP2pFragments.split(body);
         assertEquals(2, parts.size());
         AtomicBoolean current = new AtomicBoolean(true);
