@@ -56,9 +56,8 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
 
             // Exercise each application callback entry point on both observers.
             // These are direct method calls, not simulated framework delivery.
-            Network network = new Network(101);
+            Network network = new Network();
             NetworkCapabilities capabilities = new NetworkCapabilities();
-            capabilities.addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
             LinkProperties linkProperties = new LinkProperties();
 
             for (ConnectivityManager.NetworkCallback callback :
