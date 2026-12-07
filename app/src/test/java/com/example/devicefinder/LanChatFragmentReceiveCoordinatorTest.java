@@ -269,6 +269,120 @@ public class LanChatFragmentReceiveCoordinatorTest {
         assertTrue(store.loadIncomingFragments(RECEIVER, SENDER, MESSAGE, NOW).isEmpty());
     }
 
+    @Test public void ingressRevokedDuringInboxCommitKeepsInboxAndCompletionProbeRecoversFinalAck()
+            throws Exception {
+        String body = repeat('h', 601);
+        List<LanP2pFragments.Fragment> parts = LanP2pFragments.split(body);
+        assertEquals(2, parts.size());
+        AtomicBoolean current = new AtomicBoolean(true);
+        AtomicInteger fragmentAcks = new AtomicInteger();
+        AtomicInteger finalAcks = new AtomicInteger();
+        AtomicInteger inboxCommits = new AtomicInteger();
+        AtomicBoolean finalAckResult = new AtomicBoolean(true);
+        AtomicBoolean inboxCommitResult = new AtomicBoolean(true);
+
+        LanChatFragmentReceiveCoordinator.Result first = receive(parts.get(0), current,
+                fragmentAcks, finalAcks, finalAckResult, inboxCommits, inboxCommitResult);
+        assertEquals(LanChatFragmentReceiveCoordinator.Status.PARTIAL, first.status);
+
+        LanChatFragmentReceiveCoordinator.Result stale =
+                LanChatFragmentReceiveCoordinator.receive(
+                        store, RECEIVER, SENDER, MESSAGE, parts.get(1).index,
+                        parts.get(1).count, parts.get(1).totalBytes, parts.get(1).sha256,
+                        CREATED_AT, parts.get(1).base64Data, "sender", NOW, current::get,
+                        new LanChatFragmentReceiveCoordinator.AckSender() {
+                            @Override public boolean sendFragmentAck() {
+                                fragmentAcks.incrementAndGet();
+                                return true;
+                            }
+                            @Override public boolean sendFinalAck() {
+                                finalAcks.incrementAndGet();
+                                return true;
+                            }
+                        },
+                        (assembled, name) -> {
+                            inboxCommits.incrementAndGet();
+                            boolean committed = inboxCommitResult.get()
+                                    && store.storeIncoming(RECEIVER, SENDER, MESSAGE,
+                                            assembled, name, CREATED_AT, "12:00");
+                            // Revoke only after the durable Inbox transaction has returned.
+                            current.set(false);
+                            return committed;
+                        }, gate());
+
+        assertEquals(LanChatFragmentReceiveCoordinator.Status.INBOX_COMMITTED_STALE,
+                stale.status);
+        assertTrue("Inbox commit remains durable even though its ingress Listener was revoked",
+                store.storeIncoming(RECEIVER, SENDER, MESSAGE, body, "sender", CREATED_AT, "12:00"));
+        assertTrue("completed fragment cache is cleared after the durable Inbox commit",
+                store.loadIncomingFragments(RECEIVER, SENDER, MESSAGE, NOW).isEmpty());
+        assertEquals(1, inboxCommits.get());
+        assertEquals("no final ACK may be sent after revoke during Inbox commit", 0, finalAcks.get());
+
+        android.database.Cursor inbox = store.getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM lan_inbox WHERE receiver_scope=? AND sender_peer_id=? AND message_id=?",
+                new String[]{RECEIVER, SENDER, MESSAGE});
+        try {
+            assertTrue(inbox.moveToFirst());
+            assertEquals(1, inbox.getInt(0));
+        } finally {
+            inbox.close();
+        }
+
+        // A completion probe through the replacement Listener can finish the ACK without
+        // committing the Inbox a second time or recreating a partial fragment session.
+        current.set(true);
+        LanChatFragmentReceiveCoordinator.Result recovered =
+                receive(parts.get(1), current, fragmentAcks, finalAcks,
+                        finalAckResult, inboxCommits, inboxCommitResult);
+        assertEquals(LanChatFragmentReceiveCoordinator.Status.ALREADY_DELIVERED,
+                recovered.status);
+        assertTrue(recovered.finalAckSent);
+        assertEquals(1, inboxCommits.get());
+        assertEquals(1, finalAcks.get());
+        assertTrue(store.loadIncomingFragments(RECEIVER, SENDER, MESSAGE, NOW).isEmpty());
+    }
+
+    @Test public void alreadyDeliveredProbeRevokedAfterFragmentAckWithholdsFinalAck()
+            throws Exception {
+        String body = repeat('j', 301);
+        LanP2pFragments.Fragment part = LanP2pFragments.split(body).get(0);
+        assertTrue(store.storeIncoming(RECEIVER, SENDER, MESSAGE, body,
+                "sender", CREATED_AT, "12:00"));
+        AtomicBoolean current = new AtomicBoolean(true);
+        AtomicInteger fragmentAcks = new AtomicInteger();
+        AtomicInteger finalAcks = new AtomicInteger();
+        AtomicInteger inboxCommits = new AtomicInteger();
+
+        LanChatFragmentReceiveCoordinator.Result result =
+                LanChatFragmentReceiveCoordinator.receive(
+                        store, RECEIVER, SENDER, MESSAGE, part.index, part.count,
+                        part.totalBytes, part.sha256, CREATED_AT, part.base64Data,
+                        "sender", NOW, current::get,
+                        new LanChatFragmentReceiveCoordinator.AckSender() {
+                            @Override public boolean sendFragmentAck() {
+                                fragmentAcks.incrementAndGet();
+                                current.set(false);
+                                return true;
+                            }
+                            @Override public boolean sendFinalAck() {
+                                finalAcks.incrementAndGet();
+                                return true;
+                            }
+                        },
+                        (assembled, name) -> {
+                            inboxCommits.incrementAndGet();
+                            return true;
+                        }, gate());
+
+        assertEquals(LanChatFragmentReceiveCoordinator.Status.INBOX_COMMITTED_STALE,
+                result.status);
+        assertEquals(1, fragmentAcks.get());
+        assertEquals("final ACK must be withheld after Context expires between ACK sends",
+                0, finalAcks.get());
+        assertEquals("already-delivered probe must not rewrite Inbox", 0, inboxCommits.get());
+    }
+
     @Test public void deliveredInboxDigestMismatchIsRejectedWithoutAck() throws Exception {
         String original = repeat('a', 301);
         assertTrue(store.storeIncoming(RECEIVER, SENDER, MESSAGE,
