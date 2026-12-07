@@ -17,9 +17,7 @@ import org.robolectric.annotation.Config;
 public class LanNetworkPathTransportMatrixTest {
 
     private void assertTransportMatrix() {
-        assertTrue("Wi-Fi without Internet remains an eligible LAN transport",
-                LanNetworkPath.isWifiLanTransport(true, false));
-        assertTrue("Wi-Fi with Internet remains an eligible LAN transport",
+        assertTrue("Wi-Fi is admitted by transport alone; Internet capability is not an input",
                 LanNetworkPath.isWifiLanTransport(true, false));
         assertFalse("cellular-only is not a Wi-Fi LAN transport",
                 LanNetworkPath.isWifiLanTransport(false, false));
