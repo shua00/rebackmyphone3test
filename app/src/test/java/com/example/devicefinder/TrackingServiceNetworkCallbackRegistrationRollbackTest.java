@@ -16,10 +16,11 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowConnectivityManager;
-import org.robolectric.Shadows;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Injects failures at ConnectivityManager's actual registration entry points.
@@ -34,6 +35,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         static final int FAIL_DEFAULT = 1;
         static final int FAIL_WIFI = 2;
         static int failure = FAIL_NONE;
+        static final Set<ConnectivityManager.NetworkCallback> callbacks = new HashSet<>();
 
         @Implementation(minSdk = 21)
         protected void registerNetworkCallback(
@@ -46,7 +48,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
                     && request.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                 throw new SecurityException("injected default request registration failure");
             }
-            super.registerNetworkCallback(request, callback);
+            callbacks.add(callback);
         }
 
         @Implementation(minSdk = 24)
@@ -55,13 +57,19 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
             if (failure == FAIL_DEFAULT) {
                 throw new SecurityException("injected default callback registration failure");
             }
-            super.registerDefaultNetworkCallback(callback);
+            callbacks.add(callback);
+        }
+
+        @Implementation(minSdk = 21)
+        protected void unregisterNetworkCallback(ConnectivityManager.NetworkCallback callback) {
+            callbacks.remove(callback);
         }
     }
 
     @After
     public void resetFailureInjection() {
         FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_NONE;
+        FailingConnectivityManagerShadow.callbacks.clear();
     }
 
     private static Object field(Object target, String name) throws Exception {
@@ -70,7 +78,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         return field.get(target);
     }
 
-    private void assertRegistrationFailureRollsBack(int sdk, int failure) throws Exception {
+    private void assertRegistrationFailureRollsBack(int failure) throws Exception {
         FailingConnectivityManagerShadow.failure = failure;
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
@@ -86,7 +94,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
             assertNull("Wi-Fi observer field must be cleared after pair registration failure",
                     field(service, "wifiLanNetworkCallback"));
             assertEquals("no callback registration may survive pair rollback", 0,
-                    Shadows.shadowOf(cm).getNetworkCallbacks().size());
+                    FailingConnectivityManagerShadow.callbacks.size());
         } finally {
             controller.destroy();
         }
@@ -95,28 +103,24 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
     @Test
     @Config(sdk = 23, shadows = FailingConnectivityManagerShadow.class)
     public void api23DefaultRequestRegistrationFailureLeavesNoObserver() throws Exception {
-        assertRegistrationFailureRollsBack(23,
-                FailingConnectivityManagerShadow.FAIL_DEFAULT);
+        assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_DEFAULT);
     }
 
     @Test
     @Config(sdk = 23, shadows = FailingConnectivityManagerShadow.class)
     public void api23WifiRegistrationFailureUnregistersDefaultObserver() throws Exception {
-        assertRegistrationFailureRollsBack(23,
-                FailingConnectivityManagerShadow.FAIL_WIFI);
+        assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_WIFI);
     }
 
     @Test
     @Config(sdk = 24, shadows = FailingConnectivityManagerShadow.class)
     public void api24DefaultCallbackRegistrationFailureLeavesNoObserver() throws Exception {
-        assertRegistrationFailureRollsBack(24,
-                FailingConnectivityManagerShadow.FAIL_DEFAULT);
+        assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_DEFAULT);
     }
 
     @Test
     @Config(sdk = 24, shadows = FailingConnectivityManagerShadow.class)
     public void api24WifiRegistrationFailureUnregistersDefaultObserver() throws Exception {
-        assertRegistrationFailureRollsBack(24,
-                FailingConnectivityManagerShadow.FAIL_WIFI);
+        assertRegistrationFailureRollsBack(FailingConnectivityManagerShadow.FAIL_WIFI);
     }
 }
