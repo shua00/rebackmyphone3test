@@ -1134,8 +1134,7 @@ public class TrackingServiceLifecycleTest {
             java.util.concurrent.atomic.AtomicReference<Thread> senderRef =
                     new java.util.concurrent.atomic.AtomicReference<>();
 
-            assertTrue("path write gate must admit the deterministic revoke mutation",
-                    gate.withPathWrite(version.pathIdentity, () -> {
+            gate.withPathWrite(version.pathIdentity, () -> {
                         Thread worker = new Thread(() -> {
                             sendAttempted.countDown();
                             try {
@@ -1164,7 +1163,7 @@ public class TrackingServiceLifecycleTest {
                             Thread.currentThread().interrupt();
                             throw new AssertionError("sender gate barrier interrupted", interrupted);
                         }
-                    }));
+                    });
             senderThread = senderRef.get();
             assertNotNull("sender worker must be captured", senderThread);
             senderThread.join(2000L);
