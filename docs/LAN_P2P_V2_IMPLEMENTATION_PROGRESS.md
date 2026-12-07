@@ -2432,3 +2432,15 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 剩余风险：Rescue2 HTTP daemon request handler 未证明上传事务级 drain；Server2 Executor 在 2 秒等待后仍有任务时只报告残留，Python 无法安全强杀任意线程；SQLite schema 初始化长锁、HTTP 慢上传、UDP Fragment/ACK 高压并发停止仍未覆盖；Armbian systemd StopTimeout 10 秒、Termux/Windows 交互终端及物理 LAN/OEM 场景尚未实测。
 - Python 三服务进程退出治理子项已通过隔离 CI，但 Stage 0 仍为 `IN_PROGRESS / NOT EXIT`。TS-NET-01 的整体审计线与其他五条审计线仍须按各自 Exit 条件核验。顺序严格保持：`Stage 0 Exit → Framework Design Freeze → Implementation`。
 - 下一步回到 Stage 0 总控审计，核对六条审计线剩余证据与 Exit 条件；本专题不提前启动大规模实现或框架冻结。
+
+
+## 2026-12-08 进度核对与 WINDOW deadline 联合 Store 验证
+
+- 重新读取隔离仓库分支实际 HEAD：`33401fbc38cd54c4de81e053441de2103f25fbde`；相比旧进度记录的 `1294327` 已前进 16 个提交。随后本轮新增 Store 测试提交 `72f4c66e7e14496a5b66cedfb9fec1dcf25bd4a1`，为当前分支最新 HEAD。
+- 三服务退出治理的真实子进程接入均已完成：chat.py、rescue2.py、server2.py。Server2 代码提交 `2757688ad3d52df55fa912f688c0a8756cbab69d` 的 Run `47801533284` attempt 2 成功；Android Build 按路径过滤跳过。不得再沿用本文件更早章节中“Rescue2/Server2 尚未接入”的历史状态作为当前结论。
+- Android marker transaction 与 Listener revoke 的真实 SQLite writer-lock 测试：代码 SHA `22f70e09b3b04a73a2670016bc0b9ce6f1c6917b`，Run `47834069267` 全部适用 jobs 成功，Android Build 实际执行。
+- 本轮新增 `LanChatStorePersistenceTest.lateCompatibilityCandidateCannotExpandExpiredDiscoveryWindow`：在仍开放的 discovery_pending 窗口内允许已有目标集合增加一个 Peer；过期后对 `setTargets()` 提交第三个 Peer，验证它是幂等 no-op、目标集合不扩张、绝对 deadline 不被延长。测试直接验证 Store transaction gate；不是从 compatibility cache 到 UDP handler 的同一端到端测试。
+- 本轮提交 `72f4c66e7e14496a5b66cedfb9fec1dcf25bd4a1`，Run [47916893507](https://github.com/shua00/rebackmyphone3test/actions/runs/47916893507) 精确匹配且 8/8 Jobs success；Android testDebugUnitTest、Debug/Release APK 成功；Python 650 tests / 1 skipped；双平台三节点模拟器、Rescue2参考模型、Windows Socket Binding 成功。提交后约3分钟首次检查、约第4分钟复查，最终成功。
+- 文档状态校正：本文件早期章节存在服务接入状态的历史描述，以上述日期和实际 HEAD 为当前状态；Python 三服务退出子项 `ISOLATED_VERIFIED`，不代表 TS-NET-01 整体或 Stage 0 Exit。
+- 当前 Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`。TS-LC-01、TS-DB-01、TS-RES-01、TS-NET-01、TS-DATA-02、TS-NET-02 必须分别满足 Exit 条件；不得用三服务 shutdown 或本轮 Store 测试代替总控退出审查。
+- 下一步继续 TS-NET-01 ACK Receipt / Fragment ingress 的未关闭边界，并同步梳理其他五条审计线的剩余证据。生产运行时代码仍只读。严格顺序：`Stage 0 Exit → Framework Design Freeze → Implementation`。

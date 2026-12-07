@@ -184,3 +184,13 @@
 - 分支：`test/ts-net-01-p0-ingress-lease-20261205`
 - 最新代码 HEAD：`2757688ad3d52df55fa912f688c0a8756cbab69d`
 - 生产分支 `feature/lan-p2p-v2-only` 未修改。
+
+
+## 9. WINDOW deadline 与 Store recipient gate 动态验证（2026-12-08）
+
+- 新增测试：`LanChatStorePersistenceTest.lateCompatibilityCandidateCannotExpandExpiredDiscoveryWindow`。
+- 测试通过真实 `LanChatStore.setTargets()` 事务验证：消息仍处于 discovery_pending 且已有至少一个目标时，绝对 deadline 前可增加候选 Peer；deadline 过期后再次调用 setTargets() 返回幂等成功，但不得插入新 target，也不得延长原 deadline。
+- 测试通过直接设置 SQLite 行状态和 deadline 构造开放/过期窗口边界；它验证的是最终 Store transaction gate，不是完整 compatibility cache → authenticated UDP handler → Store 的单一端到端竞态注入。既有 `realPeerAckHandlerCanPromoteCompatibilityRouteAfterLeaseRevocation` 继续提供 revoke 后 compatibility cache 更新行为证据。
+- 代码提交：`72f4c66e7e14496a5b66cedfb9fec1dcf25bd4a1`；CI Run [47916893507](https://github.com/shua00/rebackmyphone3test/actions/runs/47916893507) 精确匹配，8/8 Jobs success。Android testDebugUnitTest、Debug/Release APK success；Python 650 tests / 1 skipped；Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型 success。
+- 该结果关闭“Store 在已过期 deadline 后仍可能新增 target”这一动态证据缺口；不关闭 compatibility cache 与 handler 的完整跨层竞态，也不改变 WINDOW 策略、协议或生产运行时代码。
+- 当前隔离分支 HEAD：`72f4c66e7e14496a5b66cedfb9fec1dcf25bd4a1`。生产分支运行时代码未修改；Stage 0 仍 `IN_PROGRESS / DRAFT / NOT EXIT`。
