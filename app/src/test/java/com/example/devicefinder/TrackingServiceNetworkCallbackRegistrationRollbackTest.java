@@ -99,17 +99,36 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         destroyed.setAccessible(true);
         destroyed.setBoolean(service, true);
         Thread startup = (Thread) field(service, "startupThread");
-        if (startup != null) startup.interrupt();
+        if (startup != null) {
+            startup.interrupt();
+            startup.join(5000L);
+            if (startup.isAlive())
+                throw new AssertionError("startup worker did not stop before direct registration test");
+        }
     }
 
     private void assertRegistrationFailureRollsBack(int failure) throws Exception {
-        FailingConnectivityManagerShadow.failure = failure;
+        // Let onCreate's asynchronous startup worker run without consuming the injected
+        // failure. Stop and join it first, then clear any observer pair it may have created.
+        TrackingService.NetworkCallbackCleanupOwner.resetForTest();
+        FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_NONE;
+        FailingConnectivityManagerShadow.requestRegistrationCount = 0;
+        FailingConnectivityManagerShadow.callbacks.clear();
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
         disableStartupForDirectRegistrationTest(service);
         ConnectivityManager cm = service.getSystemService(ConnectivityManager.class);
         try {
+            Method cleanup = TrackingService.class.getDeclaredMethod(
+                    "cleanupNetworkCallbacks", ConnectivityManager.class);
+            cleanup.setAccessible(true);
+            cleanup.invoke(service, cm);
+            assertEquals("startup observer pair must be drained before failure injection", 0,
+                    FailingConnectivityManagerShadow.callbacks.size());
+            FailingConnectivityManagerShadow.requestRegistrationCount = 0;
+            FailingConnectivityManagerShadow.failure = failure;
+
             Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
             register.setAccessible(true);
             register.invoke(service);
