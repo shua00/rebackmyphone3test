@@ -10,6 +10,7 @@ import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
@@ -35,17 +36,18 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         static final int FAIL_DEFAULT = 1;
         static final int FAIL_WIFI = 2;
         static int failure = FAIL_NONE;
+        static int requestRegistrationCount = 0;
         static final Set<ConnectivityManager.NetworkCallback> callbacks = new HashSet<>();
 
         @Implementation(minSdk = 21)
         protected void registerNetworkCallback(
                 NetworkRequest request, ConnectivityManager.NetworkCallback callback) {
-            if (failure == FAIL_WIFI
-                    && request.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
+            requestRegistrationCount++;
+            int apiLevel = RuntimeEnvironment.getApiLevel();
+            if (failure == FAIL_WIFI && (apiLevel >= 24 || requestRegistrationCount == 2)) {
                 throw new SecurityException("injected Wi-Fi callback registration failure");
             }
-            if (failure == FAIL_DEFAULT
-                    && request.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            if (failure == FAIL_DEFAULT && apiLevel == 23 && requestRegistrationCount == 1) {
                 throw new SecurityException("injected default request registration failure");
             }
             callbacks.add(callback);
@@ -70,6 +72,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
     public void resetFailureInjection() {
         FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_NONE;
         FailingConnectivityManagerShadow.callbacks.clear();
+        FailingConnectivityManagerShadow.requestRegistrationCount = 0;
     }
 
     private static Object field(Object target, String name) throws Exception {
