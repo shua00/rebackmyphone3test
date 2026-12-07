@@ -27,6 +27,17 @@ public class LanNetworkPathTransportMatrixTest {
                 LanNetworkPath.isWifiLanTransport(false, true));
         assertFalse("VPN must be excluded even if Wi-Fi is also advertised",
                 LanNetworkPath.isWifiLanTransport(true, true));
+
+        assertTrue("VPN label must win over an underlying Wi-Fi transport bit",
+                "VPN".equals(TrackingService.classifyNetworkTransport(true, true, false, false)));
+        assertTrue("Wi-Fi remains the active transport label without VPN",
+                "WIFI".equals(TrackingService.classifyNetworkTransport(false, true, false, false)));
+        assertTrue("cellular label remains distinct",
+                "MOBILE".equals(TrackingService.classifyNetworkTransport(false, false, true, false)));
+        assertTrue("Ethernet label remains distinct",
+                "ETHERNET".equals(TrackingService.classifyNetworkTransport(false, false, false, true)));
+        assertTrue("unknown transport is explicit",
+                "OTHER".equals(TrackingService.classifyNetworkTransport(false, false, false, false)));
     }
 
     @Test
