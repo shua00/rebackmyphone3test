@@ -4432,6 +4432,82 @@ class PythonFixedTargetImmediateDispatchTests(unittest.TestCase):
             release_message.set()
             dispatcher.close()
 
+    def test_bounded_dispatcher_submit_can_enqueue_after_close_workers_exit(self):
+        from lan_p2p_core import BoundedPacketDispatcher
+        handled = []
+        dispatcher = BoundedPacketDispatcher(
+            lambda envelope, sock, addr: handled.append(envelope),
+            "close-submit-race", ack_capacity=1, peer_capacity=1, message_capacity=1)
+        message_queue = dispatcher._message_queue
+        original_put = message_queue.put_nowait
+        put_entered = threading.Event()
+        release_put = threading.Event()
+        submit_result = {}
+
+        def blocked_put(item):
+            put_entered.set()
+            if not release_put.wait(3):
+                raise RuntimeError("test did not release blocked enqueue")
+            return original_put(item)
+
+        message_queue.put_nowait = blocked_put
+        submitter = threading.Thread(target=lambda: submit_result.setdefault(
+            "accepted", dispatcher.submit({"type": "chat.message", "id": "late"}, None, None)))
+        try:
+            submitter.start()
+            self.assertTrue(put_entered.wait(1),
+                            "submit must reach queue insertion after worker startup")
+            dispatcher.close(timeout_seconds=0.5)
+            self.assertTrue(all(not worker.is_alive() for worker in dispatcher._workers),
+                            "close should have stopped workers before blocked put is released")
+            release_put.set()
+            submitter.join(1)
+            self.assertFalse(submitter.is_alive())
+            self.assertTrue(submit_result.get("accepted"),
+                            "submit currently reports success after close won the race")
+            self.assertEqual(1, message_queue.qsize(),
+                             "the accepted packet is stranded after all workers exited")
+            self.assertEqual([], handled,
+                             "no worker remains to process the packet accepted after close")
+        finally:
+            release_put.set()
+            submitter.join(1)
+            dispatcher.close(timeout_seconds=0.1)
+            while True:
+                try:
+                    message_queue.get_nowait()
+                    message_queue.task_done()
+                except Exception:
+                    break
+
+    def test_bounded_dispatcher_close_timeout_returns_while_handler_is_still_running(self):
+        from lan_p2p_core import BoundedPacketDispatcher
+        handler_started = threading.Event()
+        release_handler = threading.Event()
+        handled = []
+
+        def handler(envelope, sock, addr):
+            handler_started.set()
+            release_handler.wait(3)
+            handled.append(envelope)
+
+        dispatcher = BoundedPacketDispatcher(
+            handler, "close-drain-timeout", ack_capacity=1,
+            peer_capacity=1, message_capacity=1)
+        try:
+            self.assertTrue(dispatcher.submit(
+                {"type": "chat.message", "id": "in-flight"}, None, None))
+            self.assertTrue(handler_started.wait(1))
+            dispatcher.close(timeout_seconds=0.01)
+            self.assertTrue(any(worker.is_alive() for worker in dispatcher._workers),
+                            "close timeout is not a guarantee that in-flight work has drained")
+        finally:
+            release_handler.set()
+            for worker in dispatcher._workers:
+                worker.join(1)
+        self.assertEqual([{"type": "chat.message", "id": "in-flight"}], handled)
+        self.assertTrue(all(not worker.is_alive() for worker in dispatcher._workers))
+
     def test_all_python_udp_listeners_dispatch_authenticated_packets_off_receive_loop(self):
         repo_root = Path(__file__).resolve().parents[1]
         for filename in ("rescue2.py", "chat.py", "server2.py"):
