@@ -729,25 +729,28 @@ public class TrackingServicePeerChallengeHandlerTest {
             java.io.File databaseFile = service.getDatabasePath("lan_p2p_delivery.db");
             assertTrue("service SQLite database must exist", databaseFile.isFile());
 
-            // Hold the Registry monitor after upsertPeer has committed. This gives the test
-            // a deterministic point to acquire a second-connection writer lock before the
-            // production worker enters markPeerRouteRegistryAdmitted().
+            // First block the real upsert. While it is held, acquire the Registry monitor;
+            // then release the upsert so the worker deterministically stops at Registry admission.
+            blocker = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    databaseFile.getAbsolutePath(), null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
+            blocker.beginTransaction();
+            blockerTransaction = true;
+            blocker.execSQL("INSERT OR REPLACE INTO lan_meta(key,value) "
+                    + "VALUES('test_peer_upsert_lock','held')");
+            service.handleSecondaryLanRealtimePacket(
+                    socket, packet, SystemClock.elapsedRealtime(), context);
+            assertTrue("control worker must reach the real peer upsert before the Registry barrier",
+                    awaitThreadFrame("LanChat-Control", LanChatStore.class.getName(),
+                            "upsertPeer", 5000L));
+
             synchronized (registry) {
-                service.handleSecondaryLanRealtimePacket(
-                        socket, packet, SystemClock.elapsedRealtime(), context);
-                boolean registryCallReached = awaitThreadFrame(
-                        "LanChat-Control", LanChatPathRegistry.class.getName(),
-                        "recordVerifiedPeer", 5000L);
-                java.util.concurrent.ThreadPoolExecutor controlExecutor =
-                        (java.util.concurrent.ThreadPoolExecutor) value(service, "lanChatControlExecutor");
-                assertTrue("control worker must finish upsert and reach Registry admission; "
-                                + "active=" + controlExecutor.getActiveCount()
-                                + " queued=" + controlExecutor.getQueue().size()
-                                + " threads=" + describeLanChatThreads(),
-                        registryCallReached);
-                blocker = android.database.sqlite.SQLiteDatabase.openDatabase(
-                        databaseFile.getAbsolutePath(), null,
-                        android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
+                blocker.setTransactionSuccessful();
+                blocker.endTransaction();
+                blockerTransaction = false;
+                assertTrue("upsert must complete and worker must block at Registry admission",
+                        awaitThreadFrame("LanChat-Control", LanChatPathRegistry.class.getName(),
+                                "recordVerifiedPeer", 5000L));
                 blocker.beginTransaction();
                 blockerTransaction = true;
                 blocker.execSQL("INSERT OR REPLACE INTO lan_meta(key,value) "
