@@ -1,4 +1,5 @@
 """Real subprocess acceptance tests for Server2 process shutdown and startup rollback."""
+import json
 import os
 import signal
 import socket
@@ -130,8 +131,23 @@ class Server2ProcessShutdownTests(unittest.TestCase):
                     self.assertTrue(self._wait_for(lambda: self._can_bind(udp_port, socket.SOCK_DGRAM)),
                                     "UDP port remained bound after shutdown")
                     output = log_path.read_text(encoding="utf-8", errors="replace")
-                    self.assertIn('"futures_pending": 0', output)
-                    self.assertIn('"threads_alive": []', output)
+                    report_line = next(
+                        line for line in output.splitlines()
+                        if line.startswith("server2 shutdown report: "))
+                    report = json.loads(report_line.split(": ", 1)[1])
+                    resources = report["resources"]
+                    executor = resources["http_executor"]
+                    self.assertEqual(0, executor["futures_pending"])
+                    self.assertEqual([], executor["workers_alive"])
+                    self.assertEqual([], resources["threads_alive"])
+                    self.assertEqual(0, resources["active_http_connections"])
+                    for socket_name in ("main_tcp", "health_tcp", "udp"):
+                        self.assertTrue(resources[socket_name + "_closed"], socket_name)
+                    for worker_name in ("health", "udp", "offline-detector",
+                                        "cmd-cleaner", "recovery_worker"):
+                        state = resources["threads"][worker_name]
+                        self.assertTrue(state["started"], worker_name)
+                        self.assertFalse(state["alive"], worker_name)
                 finally:
                     if client is not None:
                         try:
