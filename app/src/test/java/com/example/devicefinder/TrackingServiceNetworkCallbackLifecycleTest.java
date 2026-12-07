@@ -3,7 +3,7 @@ package com.example.devicefinder;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.net.ConnectivityManager;
@@ -83,10 +83,10 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
                     shadow.getNetworkCallbacks().size());
             assertFalse("destroy clears the registered-pair state",
                     (Boolean) field(service, "networkCallbacksRegistered"));
-            assertSame("destroy retains the default callback reference after unregistering it",
-                    defaultCallback, field(service, "networkCallback"));
-            assertSame("destroy retains the Wi-Fi callback reference after unregistering it",
-                    wifiCallback, field(service, "wifiLanNetworkCallback"));
+            assertNull("successful destroy cleanup clears the default callback handle",
+                    field(service, "networkCallback"));
+            assertNull("successful destroy cleanup clears the Wi-Fi callback handle",
+                    field(service, "wifiLanNetworkCallback"));
         } finally {
             // Safe if an assertion or callback invocation fails before the explicit destroy.
             controller.destroy();
