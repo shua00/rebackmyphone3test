@@ -167,7 +167,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
             ConnectivityManager.NetworkCallback retained =
                     (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
             assertNotNull("failed unregister must retain the only default observer handle", retained);
-            assertNull("Wi-Fi registration failed before it entered the framework", 
+            assertNotNull("uncertain Wi-Fi unregister outcome must also retain its handle",
                     field(service, "wifiLanNetworkCallback"));
             assertEquals("failed unregister leaves one callback registered in system-side model", 1,
                     FailingConnectivityManagerShadow.callbacks.size());
