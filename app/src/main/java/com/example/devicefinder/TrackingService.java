@@ -5056,6 +5056,12 @@ public class TrackingService extends Service implements LocationListener {
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         // A complete pair is already active. Partial/uncertain state must be cleaned first.
         if (networkCallbacksRegistered && networkCallback != null && wifiLanNetworkCallback != null) return;
+        // Previous Service instances may have transferred uncertain handles to the process owner.
+        // Retry synchronously before creating any new observer pair; fail closed if cleanup remains uncertain.
+        if (!NetworkCallbackCleanupOwner.retryPendingNow()) {
+            FileLogger.log(this, "NETWORK", "⏸ 进程级遗留 observer 尚未清理，阻止新注册");
+            return;
+        }
         if (!cleanupNetworkCallbacks(cm)) {
             FileLogger.log(this, "NETWORK", "⏸ 遗留网络 observer 尚未清理，阻止重复注册");
             return;
@@ -11354,9 +11360,19 @@ public class TrackingService extends Service implements LocationListener {
         ConnectivityManager networkCm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (networkCm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             if (!cleanupNetworkCallbacks(networkCm)) {
-                // onDestroy has no later Service-owned retry point. Keep the handles intact
-                // for the lifetime of this instance and expose the unresolved framework state.
-                FileLogger.log(this, "NETWORK", "⚠️ 服务销毁时仍有 observer 注销失败；句柄已保留，但销毁后无法保证再次重试");
+                ConnectivityManager appNetworkCm = (ConnectivityManager) getApplicationContext()
+                        .getSystemService(Context.CONNECTIVITY_SERVICE);
+                // Transfer only the failed handles. Callback implementations are static and hold
+                // the former Service weakly, so this process owner cannot pin the destroyed Service.
+                if (networkCallback != null) {
+                    NetworkCallbackCleanupOwner.adopt(appNetworkCm != null ? appNetworkCm : networkCm, networkCallback);
+                    networkCallback = null;
+                }
+                if (wifiLanNetworkCallback != null) {
+                    NetworkCallbackCleanupOwner.adopt(appNetworkCm != null ? appNetworkCm : networkCm, wifiLanNetworkCallback);
+                    wifiLanNetworkCallback = null;
+                }
+                FileLogger.log(this, "NETWORK", "⚠️ 服务销毁时 observer 注销失败；句柄已转交进程级 owner，采用有限退避重试；进程退出时由系统回收");
             }
         }
     }
