@@ -1112,9 +1112,10 @@ public class TrackingServiceLifecycleTest {
             }
             assertNotNull("production listener instance must be installed", instance);
             assertNotNull("production listener Lease must be installed", lease);
+            final LanChatListenerInstance installedInstance = instance;
 
             LanChatDispatchContext context = LanChatDispatchContext.capture(
-                    runtime, instance.socket(), fingerprint, lease.generation);
+                    runtime, installedInstance.socket(), fingerprint, lease.generation);
             assertNotNull("test must capture the exact live listener Lease", context);
             assertTrue("captured context must initially be current", context.isCurrent());
 
@@ -1158,7 +1159,7 @@ public class TrackingServiceLifecycleTest {
                                     worker.getState() == Thread.State.WAITING
                                             || worker.getState() == Thread.State.TIMED_WAITING);
                             assertTrue("the exact old resource owner must be revoked before releasing the gate",
-                                    instance.resourceOwner.revoke());
+                                    installedInstance.resourceOwner.revoke());
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                             throw new AssertionError("sender gate barrier interrupted", interrupted);
