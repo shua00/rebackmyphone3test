@@ -412,7 +412,14 @@ def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
                     return
                 if not attempt_admitted:
                     continue
+            gate_lock = globals().get("_CHAT_SEND_LOCK")
+            if gate_lock is not None:
+                gate_lock.acquire()
             try:
+                shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+                if (globals().get("_CHAT_SENDS_ALLOWED", True) is False
+                        or (shutdown_event is not None and shutdown_event.is_set())):
+                    return
                 if long_message:
                     send_outgoing_fragment_window(
                         sock, CHAT_DB, "chat.py", pending["message_id"], peer_id,
@@ -435,6 +442,9 @@ def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
                 with print_lock:
                     print(f"⚠️ chat.py pending chat retry failed peer={peer_id}: {type(e).__name__}")
                 return
+            finally:
+                if gate_lock is not None:
+                    gate_lock.release()
     finally:
         with _V2_RECOVERY_RETRY_LOCK:
             # A new event may have arrived during this batch; never erase it here.
@@ -459,7 +469,14 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
             endpoint_ip, endpoint_port = fallback_addr[0], int(fallback_addr[1])
         if not endpoint_ip or endpoint_port not in (8887, 8888, 8889, 8890):
             continue
+        gate_lock = globals().get("_CHAT_SEND_LOCK")
+        if gate_lock is not None:
+            gate_lock.acquire()
         try:
+            shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+            if (globals().get("_CHAT_SENDS_ALLOWED", True) is False
+                    or (shutdown_event is not None and shutdown_event.is_set())):
+                return
             send_outgoing_fragment_window(
                 sock, CHAT_DB, "chat.py", row["message_id"], peer_id,
                 row["body"], row["created_at_ms"], (endpoint_ip, endpoint_port),
@@ -469,6 +486,9 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
         except Exception as exc:
             with print_lock:
                 print(f"⚠️ chat.py fragment window send failed: {type(exc).__name__}")
+        finally:
+            if gate_lock is not None:
+                gate_lock.release()
 
 
 def _retry_deferred_v2_peer_recoveries():
