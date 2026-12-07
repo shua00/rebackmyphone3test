@@ -1,6 +1,6 @@
 # TS-NET-01 Python 三服务进程退出治理审计
 
-> 状态：`IN_PROGRESS`。本文只记录隔离分支证据；不构成生产分支合并或 Stage 0 Exit。
+> 状态：`IN_PROGRESS`。chat.py 与 rescue2.py 已通过隔离 CI 子进程验收；server2.py 尚未接入。本文只记录隔离分支证据；不构成生产分支合并或 Stage 0 Exit。
 
 ## 1. 范围与硬约束
 
@@ -95,3 +95,42 @@
 
 - 下一批只处理 Rescue2；完成其真实子进程 SIGTERM/KeyboardInterrupt、Listener/Socket 释放、Worker 退出和发送权限撤销后，再独立处理 Server2。
 - 在 Stage 0 Exit 与 Framework Design Freeze 完成前，不进入大规模实现。
+
+
+## 7. rescue2.py 接入结果（2026-12-07）
+
+### 7.1 生命周期入口与资源所有权
+
+- 新增 `_run_service()`；启动、菜单执行、SIGTERM、KeyboardInterrupt 和正常菜单退出均汇入 Coordinator。
+- SIGTERM handler 请求 shutdown 并抛出 `KeyboardInterrupt`，用于打断主线程阻塞的 `input()`；该异常在覆盖整个启动与菜单运行的 try 范围内捕获。Ctrl-C 使用相同清理路径。
+- 菜单主循环检查 shutdown Event；正常选择 0 返回后也主动请求 shutdown。
+- 日志接收端从阻塞 `serve_forever()` 改为 `ThreadingHTTPServer` + 0.5s `handle_request()` 循环，并保存 server 引用。
+- UDP Listener 设置 0.5s socket timeout；shutdown 时停止接收和重试，当前 Socket 保留到 Dispatcher drain 后再关闭。
+- Recovery Worker 保存 Thread handle；重试循环、schema retry 和 supervisor 等待均响应 shutdown Event；测试不再 stub 掉 Recovery Worker，而是实际启动并在 SIGINT/SIGTERM 下退出。
+- `send_udp()`、`send_chat_v2()`、Outbox 恢复发送与分片窗口推进使用共享发送准入锁；Coordinator 在 Dispatcher drain 后撤销发送权限，再关闭 HTTP/UDP 资源。
+- 关闭阶段对 log receiver、UDP Listener、Recovery Worker 分别执行 1 秒 bounded join；线程仍存活时在 shutdown report 中标记，不声称 Python 可强制终止任意线程。
+
+### 7.2 真实子进程验收
+
+`tests/test_ts_net_01_chat_rescue2_listener_shutdown.py` 当前覆盖：
+- Rescue2 菜单输入返回 0：真实 HTTP log receiver、UDP Listener 和 Recovery Worker 启动后统一退出。
+- SIGTERM：主线程阻塞在模拟菜单输入时，由 handler 中断输入并完成统一退出。
+- SIGINT：使用 Python 默认 KeyboardInterrupt 路径完成相同退出。
+- 每个子进程检查退出码 0，并确认 HTTP TCP 端口与 UDP 端口重新可绑定。
+- Recovery Worker 在这三种 Rescue2 测试中真实启动，不再以空函数替代。
+
+### 7.3 Rescue2 CI 历史
+
+| Commit | Run | 结果 | 归因/说明 |
+|---|---:|---|---|
+| `4e4a310` | [47781928090](https://github.com/shua00/rebackmyphone3test/actions/runs/47781928090) | failure | 8 failures / 3 errors；抽取函数夹具缺少进程 Event、旧 sleep/while 静态契约、故障屏障仍挂接旧 sleep；SIGTERM 可能落在启动捕获范围外。 |
+| `8a6a8e0` | [47782666559](https://github.com/shua00/rebackmyphone3test/actions/runs/47782666559) | failure | 仅剩 chat.py SIGINT 可能落在启动 try 范围外；将 chat 启动流程纳入统一异常捕获。 |
+| `987e233` | [47783287014](https://github.com/shua00/rebackmyphone3test/actions/runs/47783287014) | success | Python 647 tests / 1 skipped；chat 与 Rescue2 SIGTERM/菜单返回测试通过。 |
+| `f47d7e4` | [47783852835](https://github.com/shua00/rebackmyphone3test/actions/runs/47783852835) | success | Python 648 tests / 1 skipped；增加 Rescue2 SIGINT + 真实 Recovery Worker 退出测试。 |
+
+### 7.4 仍需验证的边界
+
+- `ThreadingHTTPServer` 的 request handler 是 daemon thread；当前验收确认监听 Socket 释放，但未证明正在执行的上传 handler 在关闭前全部完成。若要求上传事务级 drain，需要独立界定和测试。
+- Termux 实际终端输入、Windows 控制台 Ctrl-C、Armbian systemd StopTimeout 10 秒环境尚未实测。
+- 1 秒 bounded join 只提供等待与报告，不等于线程被强制终止。
+- 尚未测试 Rescue2 进程退出期间真实手机持续发包、上传日志事务、或网络发送与 SIGTERM 的高压并发场景。

@@ -2400,3 +2400,18 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 服务范围：只完成 chat.py 第一轮接入。rescue2.py、server2.py 尚未接入；三服务整体退出治理仍未完成。
 - Stage 0 状态仍为 `IN_PROGRESS / NOT EXIT`。TS-NET-01 的 chat.py 子项 CI 通过，不构成 Stage 0 Exit。严格顺序继续保持：`Stage 0 Exit → Framework Design Freeze → Implementation`；在 Stage 0 Exit 与框架设计冻结完成前，不进入大规模实现。
 - 下一批：在隔离分支按单服务批次推进 rescue2.py；先审计菜单输入阻塞、UDP Listener、日志接收 Listener、Recovery Worker 和发送入口，再实现统一退出流程及真实子进程测试。server2.py 保持后续单独批次。
+
+
+## 2026-12-07 续：TS-NET-01 Python 进程退出治理——Rescue2 接入
+
+- chat.py 首个服务子项此前已在隔离 CI 通过；本次继续完成 Rescue2，不触碰生产分支。
+- Rescue2 新增统一 `_run_service()`，将主菜单、日志接收 HTTP、UDP Listener、Recovery Worker 纳入同一个 `ProcessShutdownCoordinator`。
+- SIGTERM handler 请求 shutdown 并抛出 KeyboardInterrupt，以中断阻塞的菜单 `input()`；Ctrl-C 与正常选择 0 均汇入相同清理流程。启动流程也纳入 try/finally，避免信号落在启动等待阶段时绕过清理。
+- HTTP log receiver 改为 0.5 秒 `handle_request()` 循环；UDP Listener 改为 0.5 秒 receive timeout；Recovery Worker 具有退出 Event、唤醒等待和线程句柄。
+- `send_udp()`、`send_chat_v2()`、Outbox 恢复发送和分片窗口推进均纳入进程级发送准入锁；Dispatcher drain 后撤销发送权限，再关闭资源。
+- 子进程验收：菜单正常返回、SIGTERM、SIGINT 三种退出路径；实际启动 log receiver、UDP Listener 与 Recovery Worker；检查退出码 0 及 TCP/UDP 端口释放。
+- 中间失败如实记录：Run `47781928090` 失败（8 failures / 3 errors），Run `47782666559` 只剩 chat.py SIGINT 启动捕获边界失败；最终 Run [47783852835](https://github.com/shua00/rebackmyphone3test/actions/runs/47783852835) 成功。Python 主测试 648 项运行、1 项 skipped；chat/rescue2 子进程测试、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型、Windows Socket Binding 全部成功；Android Build 按路径过滤 skipped。
+- 当前隔离分支最新代码 HEAD：`f47d7e4c4c5628d97f1bb9c7207054eec1b914ee`。专题完整记录见 `docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md`。
+- 剩余范围：Server2 尚未接入；Rescue2 的 ThreadingHTTPServer daemon request handler 尚未做上传事务 drain 验收；Termux/Windows 交互终端与 Armbian systemd 实际停止预算仍未实测。
+- Stage 0 仍为 `IN_PROGRESS / NOT EXIT`。chat.py + Rescue2 的 Python 子项 CI 通过，不代表六条 Stage 0 审计线整体退出。顺序必须保持 `Stage 0 Exit → Framework Design Freeze → Implementation`。
+- 下一批只处理 Server2：先完成 TCP accept、health listener、UDP listener、offline detector、cmd cleaner、ThreadPoolExecutor worker 和发送入口的退出审计，再进行单服务接入；不得把 `executor.shutdown(wait=False)` 视为线程退出证明。
