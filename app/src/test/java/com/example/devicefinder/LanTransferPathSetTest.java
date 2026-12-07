@@ -43,6 +43,42 @@ public class LanTransferPathSetTest {
         assertTrue(paths.containsFingerprint(hotspot.diagnosticFingerprint()));
     }
 
+    @Test public void staAndApPathSetConvergesAcrossHotspotAppearDisappearAndStaSwitch() throws Exception {
+        LanNetworkPath staBefore = wifi("wlan_sta", "192.168.1.20", 1);
+        LanNetworkPath apBefore = ap("vendor_ap", "192.168.43.1");
+        LanTransferPathSet both = LanTransferPathSet.select(
+                Collections.singletonList(staBefore), Collections.singletonList(apBefore),
+                Collections.<String>emptySet());
+        assertEquals(2, both.size());
+
+        // AP shutdown: a complete snapshot contains only the still-live STA.
+        LanTransferPathSet apGone = LanTransferPathSet.select(
+                Collections.singletonList(staBefore), Collections.<LanNetworkPath>emptyList(),
+                Collections.<String>emptySet());
+        assertEquals(1, apGone.size());
+        assertTrue(apGone.containsIdentity(staBefore.identity()));
+        assertFalse(apGone.containsIdentity(apBefore.identity()));
+        assertNotEquals(both.snapshotFingerprint(), apGone.snapshotFingerprint());
+
+        // AP returns on a vendor-specific interface; no interface-name allowlist is assumed.
+        LanNetworkPath apAfter = ap("vendor_ap1", "192.168.44.1");
+        LanTransferPathSet apReturned = LanTransferPathSet.select(
+                Collections.singletonList(staBefore), Collections.singletonList(apAfter),
+                Collections.<String>emptySet());
+        assertEquals(2, apReturned.size());
+        assertTrue(apReturned.containsIdentity(apAfter.identity()));
+
+        // STA network changes while AP remains: the next complete snapshot carries the new STA.
+        LanNetworkPath staAfter = wifi("wlan_sta", "192.168.2.20", 2);
+        LanTransferPathSet staSwitched = LanTransferPathSet.select(
+                Collections.singletonList(staAfter), Collections.singletonList(apAfter),
+                Collections.<String>emptySet());
+        assertEquals(2, staSwitched.size());
+        assertFalse(staSwitched.containsIdentity(staBefore.identity()));
+        assertTrue(staSwitched.containsIdentity(staAfter.identity()));
+        assertTrue(staSwitched.containsIdentity(apAfter.identity()));
+    }
+
     @Test public void excludesCandidatesAlreadyRepresentedByAndroidNetwork() throws Exception {
         LanNetworkPath sta = wifi("wlan0", "192.168.1.20", 1);
         LanNetworkPath duplicate = ap("wlan0", "192.168.1.21");
