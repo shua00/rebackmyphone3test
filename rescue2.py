@@ -814,11 +814,12 @@ def _retry_deferred_v2_peer_recoveries():
     """One process-wide worker handles ACK-timeout retries and deferred storage failures."""
     global _V2_RECOVERY_SCHEMA_READY
     while True:
-        if _PROCESS_SHUTDOWN_EVENT.is_set():
+        shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+        if shutdown_event is not None and shutdown_event.is_set():
             return
         _V2_RECOVERY_WAKE_EVENT.wait(1.0)
         _V2_RECOVERY_WAKE_EVENT.clear()
-        if _PROCESS_SHUTDOWN_EVENT.is_set():
+        if shutdown_event is not None and shutdown_event.is_set():
             return
         if not _V2_RECOVERY_SCHEMA_READY:
             try:
@@ -829,7 +830,9 @@ def _retry_deferred_v2_peer_recoveries():
                                 error_type=type(exc).__name__)
                 with print_lock:
                     print(f"⚠️ rescue2 LAN retry schema initialization still deferred: {type(exc).__name__}")
-                if _PROCESS_SHUTDOWN_EVENT.wait(4):
+                if shutdown_event is None:
+                    time.sleep(4)
+                elif shutdown_event.wait(4):
                     return
                 continue
         with _V2_RECOVERY_RETRY_LOCK:
@@ -903,14 +906,19 @@ def _retry_deferred_v2_peer_recoveries():
 def _run_v2_recovery_retry_worker():
     """Supervise the long-lived retry loop so transient failures do not strand the worker."""
     global _V2_RECOVERY_WORKER_STARTED
+    shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
     try:
-        while not _PROCESS_SHUTDOWN_EVENT.is_set():
+        while True:
+            if shutdown_event is not None and shutdown_event.is_set():
+                break
             try:
                 _retry_deferred_v2_peer_recoveries()
             except Exception as exc:
                 with print_lock:
                     print(f"⚠️ rescue2 LAN recovery worker recovered from unexpected failure: {type(exc).__name__}")
-            if _PROCESS_SHUTDOWN_EVENT.wait(1.0):
+            if shutdown_event is None:
+                time.sleep(1.0)
+            elif shutdown_event.wait(1.0):
                 break
     finally:
         # BaseException / interpreter shutdown must not leave a stale singleton flag.
@@ -921,7 +929,8 @@ def _run_v2_recovery_retry_worker():
 def _start_v2_recovery_retry_worker():
     """Start one worker even if schema migration is temporarily locked; it retries migration."""
     global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_SCHEMA_READY, _V2_RECOVERY_WORKER_THREAD
-    if _PROCESS_SHUTDOWN_EVENT.is_set():
+    shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+    if shutdown_event is not None and shutdown_event.is_set():
         return
     try:
         ensure_outbox_retry_schema(_CHAT_DEDUP_DB)
@@ -1312,7 +1321,9 @@ _V2_PACKET_DISPATCHER = BoundedPacketDispatcher(
 def udp_listener():
     """Process-owned UDP receive loop; socket closes only after dispatcher drain."""
     global UDP_OK, UDP_LISTENER_SOCKET
-    while not _PROCESS_SHUTDOWN_EVENT.is_set():
+    while True:
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            break
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -2489,40 +2500,6 @@ def _run_service():
     _RESCUE_SENDS_ALLOWED = True
     RECEIVER_OK = False
     UDP_OK = False
-
-    print(f"[RS] rescue2.py Ultimate {BUILD_VERSION} (协议 v{PROTOCOL_VERSION})")
-    print("\n正在启动内置服务...")
-    print(f"   环境: {env_name()}")
-    print(f"   本机 IP: {get_local_ip()}")
-    print(f"   运行日志: {_DIAG_LOG_PATH}")
-    _diag_event("rescue2_startup", build_version=BUILD_VERSION,
-                protocol_version=PROTOCOL_VERSION, environment=env_name(),
-                local_ip=get_local_ip(), pid=os.getpid(), log_path=_DIAG_LOG_PATH)
-    restored_chat = _restore_chat_history()
-    if restored_chat:
-        print(f"\n{I.chat} 已恢复最近 {len(restored_chat)} 条本机对讲记录：")
-        for msg_time, sender, content in restored_chat:
-            print(f"  [{msg_time}] [{sender}] {content}")
-
-    if is_termux():
-        print("\n" + "!" * 50)
-        print("[Termux 运行提示]")
-        missing_deps = []
-        if not shutil.which("adb"): missing_deps.append("android-tools")
-        if not shutil.which("ip"): missing_deps.append("iproute2")
-        if not shutil.which("arp"): missing_deps.append("net-tools")
-        if missing_deps:
-            print(f"{I.warn} 检测到缺少依赖包: {', '.join(missing_deps)}")
-            print(f"请先执行: pkg install {' '.join(missing_deps)}")
-        else:
-            print(f"{I.ok} 依赖环境检测通过 (adb, ip, arp 已安装)")
-        print(f"{I.warn} 警告：手机息屏后 Termux 可能会被系统挂起！")
-        print("强烈建议在另一个 Termux 窗口执行: termux-wake-lock")
-        if not get_adb_devices():
-            print(f"{I.send} 提示：当前未检测到 ADB 设备。如使用无线调试，请执行:")
-            print("   adb connect <手机IP>:<端口>")
-        print("!" * 50 + "\n")
-
     thread_report = {}
 
     def stop_accepting():
@@ -2539,7 +2516,11 @@ def _run_service():
         for name, worker in (("log_receiver", _LOG_RECEIVER_THREAD),
                              ("udp_listener", _UDP_LISTENER_THREAD),
                              ("recovery_worker", _V2_RECOVERY_WORKER_THREAD)):
-            if worker is not None and worker is not threading.current_thread():
+            if worker is None:
+                thread_report[name] = {"state": "not_created"}
+            elif worker.ident is None:
+                thread_report[name] = {"state": "not_started"}
+            elif worker is not threading.current_thread():
                 worker.join(timeout=1.0)
                 thread_report[name] = {
                     "alive_after_join": worker.is_alive(),
@@ -2575,21 +2556,55 @@ def _run_service():
 
     signal.signal(signal.SIGTERM, interrupt_menu_on_sigterm)
 
-    _LOG_RECEIVER_THREAD = threading.Thread(
-        target=start_log_receiver, daemon=True, name="rescue2-log-receiver")
-    _UDP_LISTENER_THREAD = threading.Thread(
-        target=udp_listener, daemon=True, name="rescue2-udp-listener")
-    _LOG_RECEIVER_THREAD.start()
-    _PROCESS_SHUTDOWN_EVENT.wait(0.3)
-    if not _PROCESS_SHUTDOWN_EVENT.is_set():
-        _UDP_LISTENER_THREAD.start()
-        _PROCESS_SHUTDOWN_EVENT.wait(0.3)
     try:
+        print(f"[RS] rescue2.py Ultimate {BUILD_VERSION} (协议 v{PROTOCOL_VERSION})")
+        print("\n正在启动内置服务...")
+        print(f"   环境: {env_name()}")
+        print(f"   本机 IP: {get_local_ip()}")
+        print(f"   运行日志: {_DIAG_LOG_PATH}")
+        _diag_event("rescue2_startup", build_version=BUILD_VERSION,
+                    protocol_version=PROTOCOL_VERSION, environment=env_name(),
+                    local_ip=get_local_ip(), pid=os.getpid(), log_path=_DIAG_LOG_PATH)
+        restored_chat = _restore_chat_history()
+        if restored_chat:
+            print(f"\n{I.chat} 已恢复最近 {len(restored_chat)} 条本机对讲记录：")
+            for msg_time, sender, content in restored_chat:
+                print(f"  [{msg_time}] [{sender}] {content}")
+
+        if is_termux():
+            print("\n" + "!" * 50)
+            print("[Termux 运行提示]")
+            missing_deps = []
+            if not shutil.which("adb"): missing_deps.append("android-tools")
+            if not shutil.which("ip"): missing_deps.append("iproute2")
+            if not shutil.which("arp"): missing_deps.append("net-tools")
+            if missing_deps:
+                print(f"{I.warn} 检测到缺少依赖包: {', '.join(missing_deps)}")
+                print(f"请先执行: pkg install {' '.join(missing_deps)}")
+            else:
+                print(f"{I.ok} 依赖环境检测通过 (adb, ip, arp 已安装)")
+            print(f"{I.warn} 警告：手机息屏后 Termux 可能会被系统挂起！")
+            print("强烈建议在另一个 Termux 窗口执行: termux-wake-lock")
+            if not get_adb_devices():
+                print(f"{I.send} 提示：当前未检测到 ADB 设备。如使用无线调试，请执行:")
+                print("   adb connect <手机IP>:<端口>")
+            print("!" * 50 + "\n")
+
+        _LOG_RECEIVER_THREAD = threading.Thread(
+            target=start_log_receiver, daemon=True, name="rescue2-log-receiver")
+        _UDP_LISTENER_THREAD = threading.Thread(
+            target=udp_listener, daemon=True, name="rescue2-udp-listener")
+        _LOG_RECEIVER_THREAD.start()
+        _PROCESS_SHUTDOWN_EVENT.wait(0.3)
+        if not _PROCESS_SHUTDOWN_EVENT.is_set():
+            _UDP_LISTENER_THREAD.start()
+            _PROCESS_SHUTDOWN_EVENT.wait(0.3)
         if not _PROCESS_SHUTDOWN_EVENT.is_set():
             main()
         coordinator.request_shutdown("menu_returned")
     except KeyboardInterrupt:
         coordinator.request_shutdown("keyboard_interrupt")
+        print("\n手动中断退出。")
     finally:
         report = coordinator.shutdown(timeout_seconds=7.5)
         report["threads"] = thread_report

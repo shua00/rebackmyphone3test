@@ -8697,6 +8697,9 @@ if mode in ("send", "generation", "challenge-generation", "fragment-generation",
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
+    if kind in ("chat.py", "rescue2"):
+        # Both process listeners now use interruptible Event waits for retry backoff.
+        m._PROCESS_SHUTDOWN_EVENT.wait = controlled_sleep
     if kind == "chat.py":
         # chat.py now uses an interruptible Event wait for Listener backoff;
         # route the deterministic barrier through that same wait seam.
