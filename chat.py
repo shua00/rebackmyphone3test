@@ -995,30 +995,9 @@ def _run_service():
     _PROCESS_SHUTDOWN_EVENT.clear()
     _V2_RECOVERY_WAKE_EVENT.clear()
     _CHAT_SENDS_ALLOWED = True
-    PROXY_MODE = is_server2_running()
-
-    print("=" * 50)
-    if PROXY_MODE:
-        print("🔗 检测到 server2.py 在线 → chat.py 进入【代理模式】")
-        print(f"   聊天记录从 {SERVER2_URL}/api/chat_history 拉取")
-        print(f"   发送走 {SERVER2_URL}/api/control (action=chat_msg)")
-        print("   不再 bind UDP 8888，与 server2.py 零冲突")
-        print("   提示：启动后 server2.py 若重启/掉线，本进程不会自动切换模式，需重启 chat.py")
-    else:
-        print("🔌 未检测到 server2.py → chat.py 进入【独立模式】")
-        print(f"   自行监听 UDP {UDP_PORT}，向 8888/8889/8890 发送子网+全局广播")
-        subnet = get_subnet_broadcast()
-        print(f"   当前子网广播地址: {subnet if subnet != '255.255.255.255' else '(未检测到内网 IP，仅全局广播)'}")
-        _UDP_LISTENER_THREAD = threading.Thread(
-            target=udp_listener, daemon=True, name="chat-udp-listener")
-        _UDP_LISTENER_THREAD.start()
-    print(f"👉 浏览器访问: http://127.0.0.1:{WEB_PORT}")
-    print("=" * 50)
-
-    server = HTTPServer(('0.0.0.0', WEB_PORT), RequestHandler)
-    server.timeout = 0.5
-    _HTTP_SERVER = server
+    _HTTP_SERVER = None
     thread_report = {}
+    server = None
 
     def stop_accepting():
         _PROCESS_SHUTDOWN_EVENT.set()
@@ -1031,16 +1010,19 @@ def _run_service():
 
     def close_resources():
         global UDP_LISTENER_SOCKET, _HTTP_SERVER
-        # Listener loops have already been asked to stop and the dispatcher has
-        # drained. Join them before closing the shared UDP socket.
         for name, worker in (("udp_listener", _UDP_LISTENER_THREAD),
                              ("recovery_worker", _V2_RECOVERY_WORKER_THREAD)):
-            if worker is not None and worker is not threading.current_thread():
+            if worker is None:
+                thread_report[name] = {"state": "not_created"}
+            elif worker.ident is None:
+                thread_report[name] = {"state": "not_started"}
+            elif worker is not threading.current_thread():
                 worker.join(timeout=1.0)
                 thread_report[name] = {
                     "alive_after_join": worker.is_alive(),
                     "join_timeout_seconds": 1.0}
-        server.server_close()
+        if server is not None:
+            server.server_close()
         sock = UDP_LISTENER_SOCKET
         UDP_LISTENER_SOCKET = None
         if sock is not None:
@@ -1056,7 +1038,30 @@ def _run_service():
     _PROCESS_SHUTDOWN_COORDINATOR = coordinator
     import signal
     previous_sigterm_handler = coordinator.install_sigterm_handler()
+
     try:
+        PROXY_MODE = is_server2_running()
+        print("=" * 50)
+        if PROXY_MODE:
+            print("🔗 检测到 server2.py 在线 → chat.py 进入【代理模式】")
+            print(f"   聊天记录从 {SERVER2_URL}/api/chat_history 拉取")
+            print(f"   发送走 {SERVER2_URL}/api/control (action=chat_msg)")
+            print("   不再 bind UDP 8888，与 server2.py 零冲突")
+            print("   提示：启动后 server2.py 若重启/掉线，本进程不会自动切换模式，需重启 chat.py")
+        else:
+            print("🔌 未检测到 server2.py → chat.py 进入【独立模式】")
+            print(f"   自行监听 UDP {UDP_PORT}，向 8888/8889/8890 发送子网+全局广播")
+            subnet = get_subnet_broadcast()
+            print(f"   当前子网广播地址: {subnet if subnet != '255.255.255.255' else '(未检测到内网 IP，仅全局广播)'}")
+            _UDP_LISTENER_THREAD = threading.Thread(
+                target=udp_listener, daemon=True, name="chat-udp-listener")
+            _UDP_LISTENER_THREAD.start()
+        print(f"👉 浏览器访问: http://127.0.0.1:{WEB_PORT}")
+        print("=" * 50)
+
+        server = HTTPServer(('0.0.0.0', WEB_PORT), RequestHandler)
+        server.timeout = 0.5
+        _HTTP_SERVER = server
         while not coordinator.wait_for_request(timeout=server.timeout):
             server.handle_request()
     except KeyboardInterrupt:
