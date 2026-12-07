@@ -94,10 +94,10 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
         """
         self._run_child(script, (tcp, udp), signal.SIGINT)
 
-    def test_rescue2_real_log_and_udp_listeners_exit_when_main_returns(self):
+    def test_rescue2_real_log_and_udp_listeners_exit_gracefully_when_menu_returns(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
         script = """
-            import builtins, os, sys, threading
+            import builtins, os, sys
             sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
             import rescue2
             rescue2.LOG_PORT = int(os.environ["TS_NET_TCP"])
@@ -109,16 +109,10 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             rescue2.directed_broadcast_addresses = lambda paths: ()
             rescue2.enumerate_ipv4_paths = lambda: ()
             rescue2.get_subnet_broadcast = lambda: None
-            import time
-            threading.Thread(target=rescue2.start_log_receiver, daemon=True).start()
-            threading.Thread(target=rescue2.udp_listener, daemon=True).start()
-            deadline = time.monotonic() + 6
-            while time.monotonic() < deadline and not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
-                time.sleep(0.02)
-            if not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
-                raise RuntimeError("rescue2 listeners failed to become ready")
+            rescue2.is_termux = lambda: False
+            rescue2._restore_chat_history = lambda: []
             builtins.input = lambda prompt="": "0"
-            rescue2.main()
+            rescue2._run_service()
         """
         self._run_child(script, (tcp, udp))
 
@@ -141,14 +135,15 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
         """
         self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=0)
 
-    def test_rescue2_real_log_and_udp_listeners_are_reclaimed_by_os_after_sigterm(self):
+    def test_rescue2_real_log_and_udp_listeners_exit_gracefully_on_sigterm(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
         script = """
-            import os, sys, threading, time
+            import builtins, os, sys, threading
             sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
             import rescue2
             rescue2.LOG_PORT = int(os.environ["TS_NET_TCP"])
             rescue2.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            builtins.input = lambda prompt="": threading.Event().wait(30) or "0"
             rescue2._CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "rescue-sigterm.sqlite3")
             rescue2._DIAG_LOG_PATH = os.path.join(os.environ["TS_NET_TMP"], "rescue-sigterm.log")
             rescue2._start_v2_recovery_retry_worker = lambda: None
@@ -156,16 +151,11 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             rescue2.directed_broadcast_addresses = lambda paths: ()
             rescue2.enumerate_ipv4_paths = lambda: ()
             rescue2.get_subnet_broadcast = lambda: None
-            threading.Thread(target=rescue2.start_log_receiver, daemon=True).start()
-            threading.Thread(target=rescue2.udp_listener, daemon=True).start()
-            deadline = time.monotonic() + 6
-            while time.monotonic() < deadline and not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
-                time.sleep(0.02)
-            if not (rescue2.RECEIVER_OK and rescue2.UDP_OK):
-                raise RuntimeError("rescue2 listeners failed to become ready")
-            threading.Event().wait(30)
+            rescue2.is_termux = lambda: False
+            rescue2._restore_chat_history = lambda: []
+            rescue2._run_service()
         """
-        self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=-signal.SIGTERM)
+        self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=0)
 
 if __name__ == "__main__":
     unittest.main()

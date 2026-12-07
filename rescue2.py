@@ -120,7 +120,7 @@ PACKAGE_NAME = "com.example.devicefinder"
 # ===== 配置区 =====
 RESCUE_SECRET = "your_private_secret_key"
 from lan_p2p_network_paths import enumerate_ipv4_paths, directed_broadcast_addresses
-from lan_p2p_core import LanP2PStorageError, assemble_chat_fragments, store_incoming_chat_fragment, load_incoming_chat_fragments, record_outgoing_fragment_ack, load_outgoing_fragment_targets_for_peer, send_outgoing_fragment_window, build_authenticated_chat_fragment_packets, send_discovery_fragment_window, build_chat_discovery_destinations, max_peer_id_budget_probe, is_outgoing_discovery_pending, load_stable_peer_id, record_peer, decode_packet, encode_packet, persist_outgoing_message, acknowledge_outgoing_message, load_pending_outgoing_for_peer, mark_outgoing_attempt, send_outgoing_packet, BoundedPacketDispatcher, list_known_peers, peer_endpoint_matches, outgoing_ack_endpoint_matches, list_known_peer_snapshot, send_startup_peer_beacon, complete_peer_challenge, send_directed_peer_challenge, validate_incoming_message_claim, send_outbox_to_active_peers, send_broadcast_packet_with_retries, send_discovery_broadcast_with_retries, load_active_pending_targets, begin_outgoing_discovery_window, ensure_outbox_retry_schema, prepare_outgoing_peer_recovery, next_peer_recovery_eligible_at_ms, list_due_outgoing_peers, packet_service_identity_matches
+from lan_p2p_core import LanP2PStorageError, assemble_chat_fragments, store_incoming_chat_fragment, load_incoming_chat_fragments, record_outgoing_fragment_ack, load_outgoing_fragment_targets_for_peer, send_outgoing_fragment_window, build_authenticated_chat_fragment_packets, send_discovery_fragment_window, build_chat_discovery_destinations, max_peer_id_budget_probe, is_outgoing_discovery_pending, load_stable_peer_id, record_peer, decode_packet, encode_packet, persist_outgoing_message, acknowledge_outgoing_message, load_pending_outgoing_for_peer, mark_outgoing_attempt, send_outgoing_packet, BoundedPacketDispatcher, ProcessShutdownCoordinator, list_known_peers, peer_endpoint_matches, outgoing_ack_endpoint_matches, list_known_peer_snapshot, send_startup_peer_beacon, complete_peer_challenge, send_directed_peer_challenge, validate_incoming_message_claim, send_outbox_to_active_peers, send_broadcast_packet_with_retries, send_discovery_broadcast_with_retries, load_active_pending_targets, begin_outgoing_discovery_window, ensure_outbox_retry_schema, prepare_outgoing_peer_recovery, next_peer_recovery_eligible_at_ms, list_due_outgoing_peers, packet_service_identity_matches
 PEER_NODE_ID = load_stable_peer_id(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_dedup.sqlite3"), "rescue2")
 DEFAULT_SERVER_URL = "http://dingwei.bai001.de5.net/api/report"
 DEFAULT_CONFIG_URL = "https://your-config-url.com/config.txt"
@@ -136,6 +136,19 @@ _V2_RECOVERY_WAKE_EVENT = threading.Event()
 _V2_RECOVERY_INFLIGHT = set()
 _V2_RECOVERY_WORKER_STARTED = False
 _V2_RECOVERY_SCHEMA_READY = False
+
+# Process-owned lifecycle state; Listener rebind does not close the Dispatcher.
+_PROCESS_SHUTDOWN_EVENT = threading.Event()
+_RESCUE_SEND_LOCK = threading.RLock()
+_RESCUE_SENDS_ALLOWED = True
+_UDP_LISTENER_THREAD = None
+_LOG_RECEIVER_THREAD = None
+_V2_RECOVERY_WORKER_THREAD = None
+_LOG_HTTP_SERVER = None
+_PROCESS_SHUTDOWN_COORDINATOR = None
+_SHUTDOWN_THREAD_REPORT = {}
+_LOG_RECEIVER_READY_EVENT = threading.Event()
+_UDP_LISTENER_READY_EVENT = threading.Event()
 
 
 LOG_DIR = "received_logs"
@@ -389,45 +402,58 @@ def _is_private_ip(ip):
 
 # ===== UDP 发送 =====
 def send_udp(command_str, target_ip="255.255.255.255", quiet=False, no_retry=False):
-    if isinstance(target_ip, (list, tuple)):
-        if not target_ip:
-            if not quiet: print(f"{I.warn} 无有效目标，未发送")
-            _diag_event("udp_tx_skipped", reason="empty_target_list")
-            return
-        for ip in target_ip: send_udp(command_str, ip, quiet=quiet, no_retry=no_retry)
-        return
-    command_type = str(command_str).split(":", 1)[0][:64]
-    is_broadcast = (target_ip == "255.255.255.255") or target_ip.endswith(".255")
-    send_times = 1 if no_retry else (3 if is_broadcast else 2)
-    gap = 0.5 if is_broadcast else 0.15
-    sent_count = 0
-    _diag_event("udp_tx_start", target=target_ip, port=UDP_DEVICE_PORT,
-                command_type=command_type, attempts=send_times, broadcast=is_broadcast)
-    if not quiet: print(f"\\n{I.send} 发送指令至 {target_ip}: {command_type}")
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    gate_lock = globals().get("_RESCUE_SEND_LOCK")
+    if gate_lock is not None:
+        gate_lock.acquire()
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        for i in range(send_times):
-            try:
-                sock.sendto(command_str.encode('utf-8'), (target_ip, UDP_DEVICE_PORT))
-                sent_count += 1
-            except Exception as e:
-                _diag_exception("udp_tx_failed", target=target_ip, port=UDP_DEVICE_PORT,
-                                command_type=command_type, attempt=i + 1,
-                                error_type=type(e).__name__)
-                if not quiet: print(f"   [{i+1}/{send_times}] 发送失败: {type(e).__name__}")
-                break
-            if not quiet and send_times > 1: print(f"   [{i+1}/{send_times}] 发送中...")
-            if i < send_times - 1: time.sleep(gap)
-    except Exception as e:
-        _diag_exception("udp_tx_socket_failed", target=target_ip, port=UDP_DEVICE_PORT,
-                        error_type=type(e).__name__)
-        raise
+        shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+        if (globals().get("_RESCUE_SENDS_ALLOWED", True) is False
+                or (shutdown_event is not None and shutdown_event.is_set())):
+            return
+        if isinstance(target_ip, (list, tuple)):
+            if not target_ip:
+                if not quiet: print(f"{I.warn} 无有效目标，未发送")
+                _diag_event("udp_tx_skipped", reason="empty_target_list")
+                return
+            for ip in target_ip: send_udp(command_str, ip, quiet=quiet, no_retry=no_retry)
+            return
+        command_type = str(command_str).split(":", 1)[0][:64]
+        is_broadcast = (target_ip == "255.255.255.255") or target_ip.endswith(".255")
+        send_times = 1 if no_retry else (3 if is_broadcast else 2)
+        gap = 0.5 if is_broadcast else 0.15
+        sent_count = 0
+        _diag_event("udp_tx_start", target=target_ip, port=UDP_DEVICE_PORT,
+                    command_type=command_type, attempts=send_times, broadcast=is_broadcast)
+        if not quiet: print(f"\\n{I.send} 发送指令至 {target_ip}: {command_type}")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            for i in range(send_times):
+                try:
+                    sock.sendto(command_str.encode('utf-8'), (target_ip, UDP_DEVICE_PORT))
+                    sent_count += 1
+                except Exception as e:
+                    _diag_exception("udp_tx_failed", target=target_ip, port=UDP_DEVICE_PORT,
+                                    command_type=command_type, attempt=i + 1,
+                                    error_type=type(e).__name__)
+                    if not quiet: print(f"   [{i+1}/{send_times}] 发送失败: {type(e).__name__}")
+                    break
+                if not quiet and send_times > 1: print(f"   [{i+1}/{send_times}] 发送中...")
+                if i < send_times - 1: time.sleep(gap)
+        except Exception as e:
+            _diag_exception("udp_tx_socket_failed", target=target_ip, port=UDP_DEVICE_PORT,
+                            error_type=type(e).__name__)
+            raise
+        finally:
+            sock.close()
+        _diag_event("udp_tx_complete", target=target_ip, port=UDP_DEVICE_PORT,
+                    command_type=command_type, sent=sent_count, attempts=send_times)
+        if not quiet: print(f"{I.ok} 发送完毕。")
     finally:
-        sock.close()
-    _diag_event("udp_tx_complete", target=target_ip, port=UDP_DEVICE_PORT,
-                command_type=command_type, sent=sent_count, attempts=send_times)
-    if not quiet: print(f"{I.ok} 发送完毕。")
+        if gate_lock is not None:
+            gate_lock.release()
+
+
 
 def wait_for_response(before, wait_sec, wait_type):
     start = time.time()
@@ -579,21 +605,41 @@ class LogReceiver(BaseHTTPRequestHandler):
     def log_message(self, format, *args): pass
 
 def start_log_receiver():
-    global RECEIVER_OK
+    global RECEIVER_OK, _LOG_HTTP_SERVER
+    server = None
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         server = ThreadingHTTPServer(("0.0.0.0", LOG_PORT), LogReceiver)
+        server.timeout = 0.5
+        _LOG_HTTP_SERVER = server
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            server.server_close()
+            _LOG_HTTP_SERVER = None
+            return
         RECEIVER_OK = True
         local_ip = get_local_ip()
         _diag_event("http_log_receiver_started", bind="0.0.0.0",
                     port=LOG_PORT, advertised_ip=local_ip)
         print(f"{I.recv} 内置接收端已启动: http://{local_ip}:{LOG_PORT}/")
-        server.serve_forever()
+        _LOG_RECEIVER_READY_EVENT.set()
+        while not _PROCESS_SHUTDOWN_EVENT.is_set():
+            server.handle_request()
     except Exception as e:
         RECEIVER_OK = False
         _diag_exception("http_log_receiver_failed", port=LOG_PORT,
                         error_type=type(e).__name__)
         print(f"{I.warn} 接收端启动失败: {type(e).__name__}")
+    finally:
+        if server is not None and (
+                not _PROCESS_SHUTDOWN_EVENT.is_set() or _LOG_HTTP_SERVER is not server):
+            try:
+                server.server_close()
+            except OSError:
+                pass
+            if _LOG_HTTP_SERVER is server:
+                _LOG_HTTP_SERVER = None
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            RECEIVER_OK = False
 
 def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
     """Replay due durable rows; verified peer recovery is throttled and finite."""
@@ -671,7 +717,14 @@ def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
                     _diag_event("chat_recovery_attempt_not_admitted", peer_id=peer_id,
                                 message_id=pending["message_id"])
                     continue
+            gate_lock = globals().get("_RESCUE_SEND_LOCK")
+            if gate_lock is not None:
+                gate_lock.acquire()
             try:
+                shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+                if (globals().get("_RESCUE_SENDS_ALLOWED", True) is False
+                        or (shutdown_event is not None and shutdown_event.is_set())):
+                    return
                 _diag_event("chat_recovery_send_started", peer_id=peer_id,
                             message_id=pending["message_id"], endpoint_ip=pending["endpoint_ip"],
                             endpoint_port=target_port)
@@ -706,6 +759,9 @@ def _resume_pending_v2_for_peer(sock, peer_id, addr, recovery_event=False):
                 with print_lock:
                     print(f"⚠️ rescue2 pending chat retry failed peer={peer_id}: {type(e).__name__}")
                 return
+            finally:
+                if gate_lock is not None:
+                    gate_lock.release()
     finally:
         _diag_event("chat_recovery_peer_finished", peer_id=peer_id)
         with _V2_RECOVERY_RETRY_LOCK:
@@ -729,7 +785,14 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
             endpoint_ip, endpoint_port = fallback_addr[0], int(fallback_addr[1])
         if not endpoint_ip or endpoint_port not in (8887, 8888, 8889, 8890):
             continue
+        gate_lock = globals().get("_RESCUE_SEND_LOCK")
+        if gate_lock is not None:
+            gate_lock.acquire()
         try:
+            shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+            if (globals().get("_RESCUE_SENDS_ALLOWED", True) is False
+                    or (shutdown_event is not None and shutdown_event.is_set())):
+                return
             sent = send_outgoing_fragment_window(
                 sock, _CHAT_DEDUP_DB, "rescue2", row["message_id"], peer_id,
                 row["body"], row["created_at_ms"], (endpoint_ip, endpoint_port),
@@ -742,14 +805,21 @@ def _advance_v2_fragment_windows(sock, peer_id, fallback_addr=None, retry_round=
         except Exception as exc:
             _diag_exception("chat_fragment_window_send_failed", peer_id=peer_id,
                             message_id=row["message_id"], error_type=type(exc).__name__)
+        finally:
+            if gate_lock is not None:
+                gate_lock.release()
 
 
 def _retry_deferred_v2_peer_recoveries():
     """One process-wide worker handles ACK-timeout retries and deferred storage failures."""
     global _V2_RECOVERY_SCHEMA_READY
     while True:
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            return
         _V2_RECOVERY_WAKE_EVENT.wait(1.0)
         _V2_RECOVERY_WAKE_EVENT.clear()
+        if _PROCESS_SHUTDOWN_EVENT.is_set():
+            return
         if not _V2_RECOVERY_SCHEMA_READY:
             try:
                 ensure_outbox_retry_schema(_CHAT_DEDUP_DB)
@@ -759,7 +829,8 @@ def _retry_deferred_v2_peer_recoveries():
                                 error_type=type(exc).__name__)
                 with print_lock:
                     print(f"⚠️ rescue2 LAN retry schema initialization still deferred: {type(exc).__name__}")
-                time.sleep(4)
+                if _PROCESS_SHUTDOWN_EVENT.wait(4):
+                    return
                 continue
         with _V2_RECOVERY_RETRY_LOCK:
             recovery_event_peers = set(_V2_RECOVERY_RETRY_PEERS)
@@ -794,6 +865,8 @@ def _retry_deferred_v2_peer_recoveries():
                 print(f"⚠️ rescue2 LAN recovery retry scan deferred: {type(exc).__name__}")
             continue
         for fragment_peer_id in fragment_window_peers:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                return
             peer = known_peers.get(fragment_peer_id)
             fallback_addr = ((peer["endpoint_ip"], int(peer.get("endpoint_port") or 0))
                              if peer and peer.get("endpoint_ip") else None)
@@ -802,6 +875,8 @@ def _retry_deferred_v2_peer_recoveries():
         with _V2_RECOVERY_RETRY_LOCK:
             _V2_RECOVERY_RETRY_PEERS.update(unresolved_recovery_peers)
         for peer_id in pending_peer_ids:
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                return
             peer = known_peers.get(peer_id)
             if not peer or not peer.get("endpoint_ip"):
                 _advance_v2_fragment_windows(sock, peer_id, retry_round=True)
@@ -829,15 +904,14 @@ def _run_v2_recovery_retry_worker():
     """Supervise the long-lived retry loop so transient failures do not strand the worker."""
     global _V2_RECOVERY_WORKER_STARTED
     try:
-        while True:
+        while not _PROCESS_SHUTDOWN_EVENT.is_set():
             try:
                 _retry_deferred_v2_peer_recoveries()
             except Exception as exc:
                 with print_lock:
                     print(f"⚠️ rescue2 LAN recovery worker recovered from unexpected failure: {type(exc).__name__}")
-            # The retry loop is expected to block forever; a return is treated as
-            # an unexpected exit and restarted after a bounded pause.
-            time.sleep(1.0)
+            if _PROCESS_SHUTDOWN_EVENT.wait(1.0):
+                break
     finally:
         # BaseException / interpreter shutdown must not leave a stale singleton flag.
         with _V2_RECOVERY_RETRY_LOCK:
@@ -846,7 +920,9 @@ def _run_v2_recovery_retry_worker():
 
 def _start_v2_recovery_retry_worker():
     """Start one worker even if schema migration is temporarily locked; it retries migration."""
-    global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_SCHEMA_READY
+    global _V2_RECOVERY_WORKER_STARTED, _V2_RECOVERY_SCHEMA_READY, _V2_RECOVERY_WORKER_THREAD
+    if _PROCESS_SHUTDOWN_EVENT.is_set():
+        return
     try:
         ensure_outbox_retry_schema(_CHAT_DEDUP_DB)
         _V2_RECOVERY_SCHEMA_READY = True
@@ -860,6 +936,7 @@ def _start_v2_recovery_retry_worker():
         _V2_RECOVERY_WORKER_STARTED = True
     worker = threading.Thread(target=_run_v2_recovery_retry_worker, daemon=True,
                                name="lan-v2-recovery-retry")
+    _V2_RECOVERY_WORKER_THREAD = worker
     try:
         worker.start()
     except Exception:
@@ -1091,126 +1168,139 @@ def _handle_authenticated_v2_packet(envelope, sock, addr):
 
 
 def send_chat_v2(body, target_ips):
-    """Persist PC-originated chat and send from bound UDP 8889 so ACKs return here."""
-    message_id = uuid.uuid4().hex
-    _diag_event("chat_send_requested", message_id=message_id,
-                body_bytes=len(str(body).encode("utf-8")),
-                target_count=len(target_ips or []))
-    peer_snapshot = list_known_peer_snapshot(_CHAT_DEDUP_DB, "rescue2")
-    selected_ips = set(target_ips or [])
-    broadcast_all = not selected_ips or "255.255.255.255" in selected_ips
-    if broadcast_all:
-        selected_ips = {"255.255.255.255"}
-        target_ids = [p["peer_id"] for p in peer_snapshot]
-    else:
-        # Preserve known offline recipients selected by their last recorded address.
-        target_ids = [p["peer_id"] for p in peer_snapshot if p["endpoint_ip"] in selected_ips]
-    created = int(time.time() * 1000)
-    probe = {"type": "chat.message", "sender_peer_id": PEER_NODE_ID,
-             "sender_peer_type": "rescue2", "service_id": PEER_NODE_ID,
-             "target_peer_id": "*", "message_id": message_id,
-             "created_at_ms": created, "display_name": "PC_Terminal", "body": body}
+    gate_lock = globals().get("_RESCUE_SEND_LOCK")
+    if gate_lock is not None:
+        gate_lock.acquire()
     try:
-        broadcast_bytes = encode_packet(probe, RESCUE_SECRET)
-        long_message = False
-        if target_ids:
-            for peer_id in target_ids:
-                targeted = dict(probe)
-                targeted["target_peer_id"] = peer_id
-                encode_packet(targeted, RESCUE_SECRET)
+        shutdown_event = globals().get("_PROCESS_SHUTDOWN_EVENT")
+        if (globals().get("_RESCUE_SENDS_ALLOWED", True) is False
+                or (shutdown_event is not None and shutdown_event.is_set())):
+            return
+        """Persist PC-originated chat and send from bound UDP 8889 so ACKs return here."""
+        message_id = uuid.uuid4().hex
+        _diag_event("chat_send_requested", message_id=message_id,
+                    body_bytes=len(str(body).encode("utf-8")),
+                    target_count=len(target_ips or []))
+        peer_snapshot = list_known_peer_snapshot(_CHAT_DEDUP_DB, "rescue2")
+        selected_ips = set(target_ips or [])
+        broadcast_all = not selected_ips or "255.255.255.255" in selected_ips
+        if broadcast_all:
+            selected_ips = {"255.255.255.255"}
+            target_ids = [p["peer_id"] for p in peer_snapshot]
         else:
-            budget = dict(probe)
-            budget["target_peer_id"] = max_peer_id_budget_probe()
-            encode_packet(budget, RESCUE_SECRET)
-    except ValueError:
+            # Preserve known offline recipients selected by their last recorded address.
+            target_ids = [p["peer_id"] for p in peer_snapshot if p["endpoint_ip"] in selected_ips]
+        created = int(time.time() * 1000)
+        probe = {"type": "chat.message", "sender_peer_id": PEER_NODE_ID,
+                 "sender_peer_type": "rescue2", "service_id": PEER_NODE_ID,
+                 "target_peer_id": "*", "message_id": message_id,
+                 "created_at_ms": created, "display_name": "PC_Terminal", "body": body}
         try:
+            broadcast_bytes = encode_packet(probe, RESCUE_SECRET)
+            long_message = False
             if target_ids:
                 for peer_id in target_ids:
+                    targeted = dict(probe)
+                    targeted["target_peer_id"] = peer_id
+                    encode_packet(targeted, RESCUE_SECRET)
+            else:
+                budget = dict(probe)
+                budget["target_peer_id"] = max_peer_id_budget_probe()
+                encode_packet(budget, RESCUE_SECRET)
+        except ValueError:
+            try:
+                if target_ids:
+                    for peer_id in target_ids:
+                        build_authenticated_chat_fragment_packets(
+                            message_id, peer_id, body, created, PEER_NODE_ID, "rescue2",
+                            PEER_NODE_ID, RESCUE_SECRET, "PC_Terminal")
+                else:
                     build_authenticated_chat_fragment_packets(
-                        message_id, peer_id, body, created, PEER_NODE_ID, "rescue2",
-                        PEER_NODE_ID, RESCUE_SECRET, "PC_Terminal")
-            else:
-                build_authenticated_chat_fragment_packets(
-                    message_id, max_peer_id_budget_probe(), body, created,
-                    PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET, "PC_Terminal")
-            broadcast_bytes = None
-            long_message = True
-        except ValueError as exc:
-            _diag_event("chat_send_packet_encode_failed", logging.WARNING,
-                        message_id=message_id, error_type=type(exc).__name__)
-            print("⚠️ 对讲消息超过长消息支持上限，未发送。")
+                        message_id, max_peer_id_budget_probe(), body, created,
+                        PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET, "PC_Terminal")
+                broadcast_bytes = None
+                long_message = True
+            except ValueError as exc:
+                _diag_event("chat_send_packet_encode_failed", logging.WARNING,
+                            message_id=message_id, error_type=type(exc).__name__)
+                print("⚠️ 对讲消息超过长消息支持上限，未发送。")
+                return False
+        if not persist_outgoing_message(_CHAT_DEDUP_DB, "rescue2", PEER_NODE_ID,
+                                        message_id, body, target_ids, created):
+            _diag_event("chat_send_persist_failed", logging.ERROR, message_id=message_id,
+                        target_peer_count=len(target_ids))
+            print("⚠️ 对讲消息无法写入持久化队列，已阻止发送。")
             return False
-    if not persist_outgoing_message(_CHAT_DEDUP_DB, "rescue2", PEER_NODE_ID,
-                                    message_id, body, target_ids, created):
-        _diag_event("chat_send_persist_failed", logging.ERROR, message_id=message_id,
+        _diag_event("chat_send_persisted", message_id=message_id,
                     target_peer_count=len(target_ids))
-        print("⚠️ 对讲消息无法写入持久化队列，已阻止发送。")
-        return False
-    _diag_event("chat_send_persisted", message_id=message_id,
-                target_peer_count=len(target_ids))
-    sock = UDP_LISTENER_SOCKET
-    if sock is None or sock.fileno() < 0:
-        _diag_event("chat_send_waiting_for_listener", logging.WARNING,
-                    message_id=message_id, listener_available=False)
-        print("⚠️ rescue2 UDP 监听尚未就绪，消息已保存，等待设备重新发现后补发。")
-        return False
-    try:
-        if target_ids:
-            # Fixed identities remain immutable; long messages use the same per-target
-            # selective ACK bitmap and bounded 8-fragment flight as Android.
-            if long_message:
-                for peer in peer_snapshot:
-                    if peer["peer_id"] not in target_ids:
-                        continue
-                    endpoint_ip = peer.get("endpoint_ip") or ""
-                    endpoint_port = int(peer.get("endpoint_port") or UDP_DEVICE_PORT)
-                    if endpoint_ip and endpoint_port in (8887, 8888, 8889, 8890):
-                        send_outgoing_fragment_window(
-                            sock, _CHAT_DEDUP_DB, "rescue2", message_id, peer["peer_id"],
-                            body, created, (endpoint_ip, endpoint_port), PEER_NODE_ID,
-                            "rescue2", PEER_NODE_ID, RESCUE_SECRET,
-                            send_lock=UDP_CHAT_SEND_LOCK, display_name="PC_Terminal",
-                            mark_attempt=True, allow_fast_retry=True)
-            else:
-                send_outbox_to_active_peers(
-                    sock, _CHAT_DEDUP_DB, "rescue2", message_id, probe, RESCUE_SECRET,
-                    send_lock=UDP_CHAT_SEND_LOCK, attempts=1, retry_delay_seconds=0.25)
-        elif broadcast_all:
-            subnet_broadcasts = get_subnet_broadcasts()
-            destinations = build_chat_discovery_destinations(
-                [*subnet_broadcasts, "255.255.255.255"], UDP_PORT)
-            if long_message:
-                send_discovery_fragment_window(
-                    sock, _CHAT_DEDUP_DB, "rescue2", message_id, body, created,
-                    destinations, PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET,
-                    send_lock=UDP_CHAT_SEND_LOCK, display_name="PC_Terminal")
-            else:
-                send_discovery_broadcast_with_retries(
-                    sock, _CHAT_DEDUP_DB, "rescue2", message_id, broadcast_bytes, destinations,
-                    send_lock=UDP_CHAT_SEND_LOCK, attempts=3, retry_delay_seconds=0.25)
-        elif selected_ips:
-            # A specifically requested IP with no known peer identity is a directed
-            # first-discovery probe, never a subnet-wide fallback.
-            destinations = build_chat_discovery_destinations(
-                [ip for ip in selected_ips if ip != "255.255.255.255"], UDP_PORT)
-            if long_message:
-                send_discovery_fragment_window(
-                    sock, _CHAT_DEDUP_DB, "rescue2", message_id, body, created,
-                    destinations, PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET,
-                    send_lock=UDP_CHAT_SEND_LOCK, display_name="PC_Terminal")
-            else:
-                send_discovery_broadcast_with_retries(
-                    sock, _CHAT_DEDUP_DB, "rescue2", message_id, broadcast_bytes, destinations,
-                    send_lock=UDP_CHAT_SEND_LOCK, attempts=3, retry_delay_seconds=0.25)
-        _diag_event("chat_send_submitted", message_id=message_id,
-                    target_peer_count=len(target_ids), broadcast=broadcast_all)
-        print(f"{I.ok} 对讲消息已提交发送队列: {message_id}")
-        return True
-    except Exception as e:
-        _diag_exception("chat_send_failed", message_id=message_id,
-                        target_peer_count=len(target_ids), error_type=type(e).__name__)
-        print(f"{I.warn} 对讲发送失败，消息保留待补发: {type(e).__name__}")
-        return False
+        sock = UDP_LISTENER_SOCKET
+        if sock is None or sock.fileno() < 0:
+            _diag_event("chat_send_waiting_for_listener", logging.WARNING,
+                        message_id=message_id, listener_available=False)
+            print("⚠️ rescue2 UDP 监听尚未就绪，消息已保存，等待设备重新发现后补发。")
+            return False
+        try:
+            if target_ids:
+                # Fixed identities remain immutable; long messages use the same per-target
+                # selective ACK bitmap and bounded 8-fragment flight as Android.
+                if long_message:
+                    for peer in peer_snapshot:
+                        if peer["peer_id"] not in target_ids:
+                            continue
+                        endpoint_ip = peer.get("endpoint_ip") or ""
+                        endpoint_port = int(peer.get("endpoint_port") or UDP_DEVICE_PORT)
+                        if endpoint_ip and endpoint_port in (8887, 8888, 8889, 8890):
+                            send_outgoing_fragment_window(
+                                sock, _CHAT_DEDUP_DB, "rescue2", message_id, peer["peer_id"],
+                                body, created, (endpoint_ip, endpoint_port), PEER_NODE_ID,
+                                "rescue2", PEER_NODE_ID, RESCUE_SECRET,
+                                send_lock=UDP_CHAT_SEND_LOCK, display_name="PC_Terminal",
+                                mark_attempt=True, allow_fast_retry=True)
+                else:
+                    send_outbox_to_active_peers(
+                        sock, _CHAT_DEDUP_DB, "rescue2", message_id, probe, RESCUE_SECRET,
+                        send_lock=UDP_CHAT_SEND_LOCK, attempts=1, retry_delay_seconds=0.25)
+            elif broadcast_all:
+                subnet_broadcasts = get_subnet_broadcasts()
+                destinations = build_chat_discovery_destinations(
+                    [*subnet_broadcasts, "255.255.255.255"], UDP_PORT)
+                if long_message:
+                    send_discovery_fragment_window(
+                        sock, _CHAT_DEDUP_DB, "rescue2", message_id, body, created,
+                        destinations, PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET,
+                        send_lock=UDP_CHAT_SEND_LOCK, display_name="PC_Terminal")
+                else:
+                    send_discovery_broadcast_with_retries(
+                        sock, _CHAT_DEDUP_DB, "rescue2", message_id, broadcast_bytes, destinations,
+                        send_lock=UDP_CHAT_SEND_LOCK, attempts=3, retry_delay_seconds=0.25)
+            elif selected_ips:
+                # A specifically requested IP with no known peer identity is a directed
+                # first-discovery probe, never a subnet-wide fallback.
+                destinations = build_chat_discovery_destinations(
+                    [ip for ip in selected_ips if ip != "255.255.255.255"], UDP_PORT)
+                if long_message:
+                    send_discovery_fragment_window(
+                        sock, _CHAT_DEDUP_DB, "rescue2", message_id, body, created,
+                        destinations, PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET,
+                        send_lock=UDP_CHAT_SEND_LOCK, display_name="PC_Terminal")
+                else:
+                    send_discovery_broadcast_with_retries(
+                        sock, _CHAT_DEDUP_DB, "rescue2", message_id, broadcast_bytes, destinations,
+                        send_lock=UDP_CHAT_SEND_LOCK, attempts=3, retry_delay_seconds=0.25)
+            _diag_event("chat_send_submitted", message_id=message_id,
+                        target_peer_count=len(target_ids), broadcast=broadcast_all)
+            print(f"{I.ok} 对讲消息已提交发送队列: {message_id}")
+            return True
+        except Exception as e:
+            _diag_exception("chat_send_failed", message_id=message_id,
+                            target_peer_count=len(target_ids), error_type=type(e).__name__)
+            print(f"{I.warn} 对讲发送失败，消息保留待补发: {type(e).__name__}")
+            return False
+    finally:
+        if gate_lock is not None:
+            gate_lock.release()
+
+
 
 
 _V2_PACKET_DISPATCHER = BoundedPacketDispatcher(
@@ -1220,14 +1310,20 @@ _V2_PACKET_DISPATCHER = BoundedPacketDispatcher(
 
 
 def udp_listener():
+    """Process-owned UDP receive loop; socket closes only after dispatcher drain."""
     global UDP_OK, UDP_LISTENER_SOCKET
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.is_set():
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(0.5)
             sock.bind(('0.0.0.0', UDP_PORT))
             UDP_LISTENER_SOCKET = sock
+            if _PROCESS_SHUTDOWN_EVENT.is_set():
+                UDP_LISTENER_SOCKET = None
+                sock.close()
+                break
             _start_v2_recovery_retry_worker()
             UDP_OK = True
             _diag_event("udp_listener_bound", bind="0.0.0.0", port=UDP_PORT,
@@ -1248,18 +1344,26 @@ def udp_listener():
                                     error_type=type(broadcast_error).__name__)
             subnet_broadcasts = list(dict.fromkeys(
                 [*subnet_broadcasts, "255.255.255.255"]))
-            announced = send_startup_peer_beacon(
-                sock, PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET,
-                UDP_PORT, [8888, 8887, 8890],
-                subnet_broadcasts,
-                db_path=_CHAT_DEDUP_DB, receiver_scope="rescue2")
+            gate_lock = _RESCUE_SEND_LOCK
+            with gate_lock:
+                if _RESCUE_SENDS_ALLOWED and not _PROCESS_SHUTDOWN_EVENT.is_set():
+                    announced = send_startup_peer_beacon(
+                        sock, PEER_NODE_ID, "rescue2", PEER_NODE_ID, RESCUE_SECRET,
+                        UDP_PORT, [8888, 8887, 8890], subnet_broadcasts,
+                        db_path=_CHAT_DEDUP_DB, receiver_scope="rescue2")
+                else:
+                    announced = 0
             _diag_event("udp_listener_started", bind="0.0.0.0", port=UDP_PORT,
                         local_ips=",".join(get_all_local_ips()) or "unavailable",
                         subnet_broadcasts=",".join(subnet_broadcasts), beacon_sent=announced)
             print(f"{I.ok} UDP 监听已启动...")
             print(f"{I.send} rescue2 startup peer beacon sent={announced}")
-            while True:
-                data, addr = sock.recvfrom(4096)
+            _UDP_LISTENER_READY_EVENT.set()
+            while not _PROCESS_SHUTDOWN_EVENT.is_set():
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except TimeoutError:
+                    continue
                 if data[:1] == b"{":
                     try:
                         envelope = decode_packet(data, RESCUE_SECRET)
@@ -1276,21 +1380,23 @@ def udp_listener():
                                     source_ip=addr[0], source_port=addr[1],
                                     packet_type=packet_type)
                         print("⚠️ rescue2 LAN packet queue full; sender retry required: " + str(packet_type))
-                    continue
         except Exception as listener_error:
             UDP_OK = False
-            _diag_exception("udp_listener_failed", bind="0.0.0.0", port=UDP_PORT,
-                            error_type=type(listener_error).__name__, retry_delay_seconds=10)
-            time.sleep(10)
+            if not _PROCESS_SHUTDOWN_EVENT.is_set():
+                _diag_exception("udp_listener_failed", bind="0.0.0.0", port=UDP_PORT,
+                                error_type=type(listener_error).__name__, retry_delay_seconds=10)
+                _PROCESS_SHUTDOWN_EVENT.wait(10)
         finally:
-            if UDP_LISTENER_SOCKET is sock:
-                UDP_LISTENER_SOCKET = None
-            try:
-                sock.close()
-                _diag_event("udp_listener_socket_closed", port=UDP_PORT)
-            except Exception as close_error:
-                _diag_exception("udp_listener_socket_close_failed",
-                                error_type=type(close_error).__name__)
+            if not _PROCESS_SHUTDOWN_EVENT.is_set() or UDP_LISTENER_SOCKET is not sock:
+                if UDP_LISTENER_SOCKET is sock:
+                    UDP_LISTENER_SOCKET = None
+                try:
+                    sock.close()
+                    _diag_event("udp_listener_socket_closed", port=UDP_PORT)
+                except Exception as close_error:
+                    _diag_exception("udp_listener_socket_close_failed",
+                                    error_type=type(close_error).__name__)
+    UDP_OK = False
 
 # ===== ARP 查询 / 局域网扫描 =====
 def _try_ip_neigh(prefix):
@@ -2302,7 +2408,7 @@ def send_emergency():
 
 def main():
     local_ip = get_local_ip()
-    while True:
+    while not _PROCESS_SHUTDOWN_EVENT.is_set():
         print_main_menu(local_ip)
         choice = input("请输入 (0-8, A-G, T, X): ").strip().upper().rstrip(".、,，")
         if choice == '0': print("退出。"); break
@@ -2370,7 +2476,20 @@ def main():
         elif choice == '8': send_emergency()
         else: print(f"{I.err} 无效输入: {choice!r}，请输入 0-8, A-G, T, X")
 
-if __name__ == "__main__":
+def _run_service():
+    """Run Rescue2 menu and its HTTP/UDP services under one shutdown coordinator."""
+    global _PROCESS_SHUTDOWN_COORDINATOR, _LOG_RECEIVER_THREAD
+    global _UDP_LISTENER_THREAD, _RESCUE_SENDS_ALLOWED
+    global _LOG_HTTP_SERVER, UDP_LISTENER_SOCKET, RECEIVER_OK, UDP_OK
+
+    _PROCESS_SHUTDOWN_EVENT.clear()
+    _V2_RECOVERY_WAKE_EVENT.clear()
+    _LOG_RECEIVER_READY_EVENT.clear()
+    _UDP_LISTENER_READY_EVENT.clear()
+    _RESCUE_SENDS_ALLOWED = True
+    RECEIVER_OK = False
+    UDP_OK = False
+
     print(f"[RS] rescue2.py Ultimate {BUILD_VERSION} (协议 v{PROTOCOL_VERSION})")
     print("\n正在启动内置服务...")
     print(f"   环境: {env_name()}")
@@ -2385,7 +2504,6 @@ if __name__ == "__main__":
         for msg_time, sender, content in restored_chat:
             print(f"  [{msg_time}] [{sender}] {content}")
 
-
     if is_termux():
         print("\n" + "!" * 50)
         print("[Termux 运行提示]")
@@ -2399,18 +2517,87 @@ if __name__ == "__main__":
         else:
             print(f"{I.ok} 依赖环境检测通过 (adb, ip, arp 已安装)")
         print(f"{I.warn} 警告：手机息屏后 Termux 可能会被系统挂起！")
-        print(f"强烈建议在另一个 Termux 窗口执行: termux-wake-lock")
+        print("强烈建议在另一个 Termux 窗口执行: termux-wake-lock")
         if not get_adb_devices():
             print(f"{I.send} 提示：当前未检测到 ADB 设备。如使用无线调试，请执行:")
             print("   adb connect <手机IP>:<端口>")
         print("!" * 50 + "\n")
 
-    threading.Thread(target=start_log_receiver, daemon=True).start()
-    time.sleep(0.3)
-    threading.Thread(target=udp_listener, daemon=True).start()
-    time.sleep(0.3)
+    thread_report = {}
+
+    def stop_accepting():
+        _PROCESS_SHUTDOWN_EVENT.set()
+        _V2_RECOVERY_WAKE_EVENT.set()
+
+    def revoke_sends():
+        global _RESCUE_SENDS_ALLOWED
+        with _RESCUE_SEND_LOCK:
+            _RESCUE_SENDS_ALLOWED = False
+
+    def close_resources():
+        global _LOG_HTTP_SERVER, UDP_LISTENER_SOCKET, RECEIVER_OK, UDP_OK
+        for name, worker in (("log_receiver", _LOG_RECEIVER_THREAD),
+                             ("udp_listener", _UDP_LISTENER_THREAD),
+                             ("recovery_worker", _V2_RECOVERY_WORKER_THREAD)):
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(timeout=1.0)
+                thread_report[name] = {
+                    "alive_after_join": worker.is_alive(),
+                    "join_timeout_seconds": 1.0}
+        log_server = _LOG_HTTP_SERVER
+        _LOG_HTTP_SERVER = None
+        if log_server is not None:
+            try:
+                log_server.server_close()
+            except OSError:
+                pass
+        udp_sock = UDP_LISTENER_SOCKET
+        UDP_LISTENER_SOCKET = None
+        if udp_sock is not None:
+            try:
+                udp_sock.close()
+            except OSError:
+                pass
+        RECEIVER_OK = False
+        UDP_OK = False
+
+    coordinator = ProcessShutdownCoordinator(
+        _V2_PACKET_DISPATCHER, stop_accepting=stop_accepting,
+        revoke_sends=revoke_sends, close_resources=close_resources)
+    _PROCESS_SHUTDOWN_COORDINATOR = coordinator
+    import signal
+    previous_sigterm_handler = coordinator.install_sigterm_handler()
+
+    def interrupt_menu_on_sigterm(signum, frame):
+        coordinator.request_shutdown("signal:" + str(signum))
+        # input() is blocking and does not poll the Event. Raising interrupts it.
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt_menu_on_sigterm)
+
+    _LOG_RECEIVER_THREAD = threading.Thread(
+        target=start_log_receiver, daemon=True, name="rescue2-log-receiver")
+    _UDP_LISTENER_THREAD = threading.Thread(
+        target=udp_listener, daemon=True, name="rescue2-udp-listener")
+    _LOG_RECEIVER_THREAD.start()
+    _PROCESS_SHUTDOWN_EVENT.wait(0.3)
+    if not _PROCESS_SHUTDOWN_EVENT.is_set():
+        _UDP_LISTENER_THREAD.start()
+        _PROCESS_SHUTDOWN_EVENT.wait(0.3)
     try:
-        main()
+        if not _PROCESS_SHUTDOWN_EVENT.is_set():
+            main()
+        coordinator.request_shutdown("menu_returned")
     except KeyboardInterrupt:
-        print("\n手动中断退出。")
-        sys.exit(0)
+        coordinator.request_shutdown("keyboard_interrupt")
+    finally:
+        report = coordinator.shutdown(timeout_seconds=7.5)
+        report["threads"] = thread_report
+        print("rescue2 shutdown report: " + _json.dumps(report, sort_keys=True))
+        signal.signal(signal.SIGTERM, previous_sigterm_handler)
+        _PROCESS_SHUTDOWN_COORDINATOR = None
+        _LOG_HTTP_SERVER = None
+
+
+if __name__ == "__main__":
+    _run_service()
