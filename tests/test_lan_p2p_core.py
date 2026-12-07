@@ -4457,18 +4457,24 @@ class PythonFixedTargetImmediateDispatchTests(unittest.TestCase):
             submitter.start()
             self.assertTrue(put_entered.wait(1),
                             "submit must reach queue insertion after worker startup")
-            dispatcher.close(timeout_seconds=0.5)
-            self.assertTrue(all(not worker.is_alive() for worker in dispatcher._workers),
-                            "close should have stopped workers before blocked put is released")
+            close_result = {}
+            closer = threading.Thread(target=lambda: close_result.setdefault(
+                "report", dispatcher.close(timeout_seconds=1.0)))
+            closer.start()
+            time.sleep(0.05)
+            self.assertTrue(closer.is_alive(),
+                            "close must wait for an in-progress atomic submit")
             release_put.set()
             submitter.join(1)
+            closer.join(1)
             self.assertFalse(submitter.is_alive())
-            self.assertFalse(submit_result.get("accepted"),
-                             "submit must be rejected when close wins the admission race")
+            self.assertFalse(closer.is_alive())
+            self.assertTrue(submit_result.get("accepted"),
+                            "submit that owns the admission lock linearizes before close")
             self.assertEqual(0, message_queue.qsize(),
-                             "closed dispatcher must not retain a stranded queue item")
-            self.assertEqual([], handled,
-                             "no packet may be accepted after all workers exited")
+                             "close must drain the packet admitted before it")
+            self.assertEqual([{"type": "chat.message", "id": "late"}], handled)
+            self.assertFalse(close_result["report"]["timed_out"])
         finally:
             release_put.set()
             submitter.join(1)
