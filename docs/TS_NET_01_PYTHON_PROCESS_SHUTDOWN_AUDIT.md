@@ -1,15 +1,15 @@
 # TS-NET-01 Python 三服务进程退出治理审计
 
-> 状态：`IN_PROGRESS`。chat.py 与 rescue2.py 已通过隔离 CI 子进程验收；server2.py 尚未接入。本文只记录隔离分支证据；不构成生产分支合并或 Stage 0 Exit。
+> 状态：`IN_PROGRESS`。chat.py、rescue2.py、server2.py 均已在隔离分支接入统一进程退出流程并通过 CI 子进程验收。本文只记录隔离分支证据；不构成生产分支合并或 Stage 0 Exit。
 
 ## 1. 范围与硬约束
 
 - 仓库：`shua00/rebackmyphone3test`
 - 分支：`test/ts-net-01-p0-ingress-lease-20261205`
-- 当前代码基线：`d9c4dd4eafdd2c231c4c926c7c1ccc758021d0f3`
+- 当前代码基线（本专题最新记录）：`2757688ad3d52df55fa912f688c0a8756cbab69d`
 - 生产分支 `feature/lan-p2p-v2-only` 运行时代码只读；本专题修复只在隔离分支进行。
 - 未获单独授权，不修改协议、SQLite schema、依赖和 CI workflow。
-- 三服务范围：`chat.py`、`rescue2.py`、`server2.py`。当前只完成 chat.py 的首轮真实接入。
+- 三服务范围：`chat.py`、`rescue2.py`、`server2.py`。三个服务均已完成隔离分支真实子进程接入验收；生产分支仍只读。
 
 ## 2. 组件基础
 
@@ -78,24 +78,25 @@
 
 ## 5. 尚未关闭的风险与限制
 
-1. Rescue2 菜单 `input()` 阻塞及 SIGTERM/KeyboardInterrupt 的跨平台行为尚未接入统一 Coordinator。
-2. Rescue2 UDP Listener、日志接收 Listener、Recovery Worker 的停止顺序和 Socket 关闭尚未接入。
-3. Server2 TCP accept、health listener、UDP listener、offline detector、cmd cleaner、ThreadPoolExecutor 的退出及 worker deadline 尚未接入。
-4. Coordinator callback 同步执行，无法安全强杀任意阻塞 callback；callback 超预算只报告。必须用真实子进程测量总停止时间。
-5. chat.py UDP Listener / Recovery Worker 各执行 1 秒 bounded join；若仍存活，shutdown report 会标记 alive。bounded join 不等于强制线程终止。
-6. 尚未在 Armbian systemd StopTimeout 10 秒环境、Termux 或 Windows 交互终端测量实际停止预算。
-7. 本批未验证 LAN 消息收发、设备发现、真机网络路径或 Android 生命周期行为。
+1. Rescue2 的 `ThreadingHTTPServer` request handler 使用 daemon thread；当前测试确认监听 Socket 释放，但没有证明 SIGTERM 时正在执行的日志上传事务全部完成。
+2. Server2 的 HTTP `ThreadPoolExecutor` 在 shutdown 时先关闭活动客户端 Socket、取消未开始的 Future，并等待最多 2 秒；若仍有 pending Future / alive worker，会写入 shutdown report。Python 无法安全强制终止任意阻塞线程；非 daemon Executor worker 若卡在不可中断的 DB/文件/外部调用中，仍可能延迟解释器退出，systemd 最终可能触发 SIGKILL。
+3. Server2 的 UDP Recovery Worker 启动前会同步执行 `ensure_outbox_retry_schema()`；SQLite 锁等待期间无法由 shutdown Event 直接中断。真实子进程测试覆盖正常 schema 路径，未覆盖该初始化步骤被长时间数据库锁阻塞的停止竞态。
+4. Coordinator callback 同步执行，无法安全强杀任意阻塞 callback；超预算只报告。必须用真实部署环境测量总停止时间。
+5. chat.py / Rescue2 的 bounded join 只提供等待与存活状态报告，不等于强制线程终止。
+6. 尚未在 Armbian systemd `StopTimeout=10s` 现场测量实际停止预算；Termux 实际终端输入、Windows 交互控制台 Ctrl-C 行为也未做现场验收。
+7. 本批 CI 是 Linux 子进程 / loopback 级证据，不等于真实手机 LAN 消息收发、Wi-Fi/热点/VPN/OEM 网络矩阵验收。
+8. 当前尚未做三服务高压并发停止测试：包括持续 HTTP 上传、慢速/半关闭客户端、SQLite 写锁竞争、UDP ACK/Fragment 处理与 SIGTERM 同时发生的组合场景。
 
 ## 6. Stage 0 与下一步门槛
 
-- Stage 0 总状态：`IN_PROGRESS / NOT EXIT`。TS-NET-01 的 chat.py 子项通过 CI，不代表 TS-LC-01、TS-DB-01、TS-RES-01、TS-NET-01、TS-DATA-02、TS-NET-02 六条线全部完成。
+- Python 三服务进程退出治理子项：chat.py、Rescue2、Server2 均已接入并通过隔离 CI 的真实子进程验收；不等于 TS-NET-01 整条审计线完成。
+- Stage 0 总状态仍为 `IN_PROGRESS / NOT EXIT`。TS-LC-01、TS-DB-01、TS-RES-01、TS-NET-01、TS-DATA-02、TS-NET-02 六条线的整体 Exit 条件必须分别核实，不能用本专题通过替代。
 - 不得跳过框架冻结门槛，顺序必须是：
 
 `Stage 0 Exit → Framework Design Freeze → Implementation`
 
-- 下一批只处理 Rescue2；完成其真实子进程 SIGTERM/KeyboardInterrupt、Listener/Socket 释放、Worker 退出和发送权限撤销后，再独立处理 Server2。
+- 下一步回到 Stage 0 总控审计，继续处理尚未关闭的审计线与外部证据缺口；Python 三服务退出治理不再作为未接入服务的阻塞项。
 - 在 Stage 0 Exit 与 Framework Design Freeze 完成前，不进入大规模实现。
-
 
 ## 7. rescue2.py 接入结果（2026-12-07）
 
@@ -134,3 +135,52 @@
 - Termux 实际终端输入、Windows 控制台 Ctrl-C、Armbian systemd StopTimeout 10 秒环境尚未实测。
 - 1 秒 bounded join 只提供等待与报告，不等于线程被强制终止。
 - 尚未测试 Rescue2 进程退出期间真实手机持续发包、上传日志事务、或网络发送与 SIGTERM 的高压并发场景。
+
+
+## 8. server2.py 接入结果（2026-12-07）
+
+### 8.1 生命周期与资源所有权
+
+- `start_server()` 首先绑定主 TCP 端口；只有 bind/listen 成功后才创建 ThreadPoolExecutor 并启动 health、UDP、offline detector、cmd cleaner 四个后台线程。主端口 bind 失败时直接关闭尝试 Socket 并返回，不遗留后台线程。
+- 主 TCP accept 使用 0.5 秒 timeout；SIGTERM handler 只向 Coordinator 发出 shutdown request，KeyboardInterrupt 也进入同一 finally 清理路径。
+- health listener 自己拥有 health TCP Socket，accept timeout 为 0.5 秒；UDP Listener 设置 0.5 秒 receive timeout。
+- UDP Listener 收到 shutdown Event 后停止接收，但保留当前 UDP Socket，直到 Dispatcher admission 关闭且已接受 packet handlers drain 完成，再由 Coordinator 关闭 Socket，避免 ACK/Fragment handler 在 drain 阶段失去发送 Socket。
+- `offline_detector` 的 300 秒周期、`cmd_cleaner` 的 3600 秒周期都改为 Event.wait；Recovery Worker 的 schema retry、主循环与 supervisor 等待均响应 shutdown Event，并保留最后 Thread handle 供最终报告观察。
+- 主 HTTP Executor 使用有界 semaphore 50、最多 15 个 worker；shutdown 时关闭已接收 HTTP client sockets、取消尚未开始的 Future、调用 `executor.shutdown(wait=False, cancel_futures=True)`，等待 Future 最多 2 秒。若全部完成，再执行 `shutdown(wait=True)`；否则在报告中列出 pending Future 和存活 worker，不将 `wait=False` 描述为已退出。
+- 主 TCP、health TCP、UDP Socket 的关闭状态，活动连接、Future 和后台线程 alive 状态均写入结构化 shutdown report。
+
+### 8.2 发送权限撤销
+
+- 新增进程级发送门控 `_server_send_call()`，通过 `_SERVER_SEND_LOCK` 与 `_SERVER_SENDS_ALLOWED` 串行化实际发送和 shutdown revoke。
+- 网页主动发现、Server2 Outbox 聊天发送、UDP 控制广播、Recovery Worker 短消息重发与分片窗口推进均经过发送门控。
+- Dispatcher 中已准入的 Peer/ACK/Fragment handler 在 drain 阶段仍可完成其必要响应；Coordinator 在 Dispatcher drain 后撤销新发送权限，再关闭 UDP Socket。
+- 发送撤销不改变 LAN 协议、消息持久化、SQLite schema 或目标准入规则。
+
+### 8.3 真实子进程验收
+
+`tests/test_ts_net_01_server2_sigterm_shutdown.py`：
+- 启动真实主 TCP、health TCP、UDP Listener 与 Recovery Worker。
+- 建立真实 HTTP Executor 工作任务，并让 handler 阻塞在客户端 Socket 接收；SIGTERM 后由资源所有者关闭该 Socket，断言 handler finally 已执行。
+- 断言进程退出码 0；主 TCP、health TCP、UDP 端口均可重新绑定。
+- 从 shutdown report 检查 HTTP Future pending 为 0、Executor workers alive 为空、后台线程 alive 为空、活动 HTTP 连接为 0，且三个监听 Socket 均报告关闭。
+- 另一个子进程测试先占用主 TCP 端口，再启动 Server2；断言 bind 失败后 health/UDP/维护线程均未启动，health/UDP 端口仍可绑定。
+
+### 8.4 Server2 CI 记录
+
+| Commit | Run | 结果 | 归因/说明 |
+|---|---:|---|---|
+| `2757688` | [47801533284 attempt 1](https://github.com/shua00/rebackmyphone3test/actions/runs/47801533284) | failure | Python 650 tests 中 1 项 chat.py 子进程测试因临时 HTTP 端口被占用（Errno 98）而启动失败；Server2 子进程测试通过。 |
+| `2757688` | [47801533284 attempt 2](https://github.com/shua00/rebackmyphone3test/actions/runs/47801533284) | success | 重跑失败 job 后全套 8 jobs success；Python 主测试通过；Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型、Windows Socket Binding 均成功；Android Build 按路径过滤 skipped。 |
+
+### 8.5 证据边界
+
+- 本批证据为隔离分支 Linux CI 子进程与 loopback 端口验收；不是 Armbian 实际部署、systemd StopTimeout 实测或物理 LAN 测试。
+- Executor 如果有任务在 2 秒 drain 后仍存活，会被报告，但 Python 不提供安全强杀任意线程的机制；非 daemon worker 仍可能拖延解释器退出。
+- 仍需补充长时间 SQLite 锁、慢速 HTTP 上传、多个活跃请求、UDP Fragment/ACK 正在处理时的 shutdown 压力场景。
+
+### 8.6 当前代码位置
+
+- 隔离仓库：`shua00/rebackmyphone3test`
+- 分支：`test/ts-net-01-p0-ingress-lease-20261205`
+- 最新代码 HEAD：`2757688ad3d52df55fa912f688c0a8756cbab69d`
+- 生产分支 `feature/lan-p2p-v2-only` 未修改。

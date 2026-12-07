@@ -2415,3 +2415,20 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 剩余范围：Server2 尚未接入；Rescue2 的 ThreadingHTTPServer daemon request handler 尚未做上传事务 drain 验收；Termux/Windows 交互终端与 Armbian systemd 实际停止预算仍未实测。
 - Stage 0 仍为 `IN_PROGRESS / NOT EXIT`。chat.py + Rescue2 的 Python 子项 CI 通过，不代表六条 Stage 0 审计线整体退出。顺序必须保持 `Stage 0 Exit → Framework Design Freeze → Implementation`。
 - 下一批只处理 Server2：先完成 TCP accept、health listener、UDP listener、offline detector、cmd cleaner、ThreadPoolExecutor worker 和发送入口的退出审计，再进行单服务接入；不得把 `executor.shutdown(wait=False)` 视为线程退出证明。
+
+
+## 2026-12-07 续：TS-NET-01 Python 进程退出治理——Server2 接入完成
+
+- 本批继续在隔离仓库 `shua00/rebackmyphone3test`、分支 `test/ts-net-01-p0-ingress-lease-20261205` 推进；生产分支 `feature/lan-p2p-v2-only` 运行时代码保持只读。
+- Server2 的 `start_server()` 现在先绑定主 TCP 端口，再创建 Executor 和 health / UDP / offline detector / cmd cleaner 后台线程，消除旧版“后台线程先启动、主端口 bind 失败后遗留线程”的启动顺序缺陷。
+- 主 TCP / health TCP / UDP Listener 使用可中断 timeout；offline detector 300 秒、cmd cleaner 3600 秒周期改为 Event.wait；Recovery Worker 具有线程句柄、可中断等待，UDP Socket 保留到 Dispatcher drain 后才关闭。
+- 统一 Coordinator 退出顺序：停止新接收 → Dispatcher close admission → drain 已接受 packet handlers → revoke sends → 关闭活动 HTTP sockets、监听 Socket 与 Executor 资源，并汇总 Future / worker / socket 关闭状态。
+- HTTP Executor 关闭时先关闭活动连接、取消未开始 Future、等待最多 2 秒；只有 Future 全部完成才调用 `shutdown(wait=True)`。如果仍有 pending Future 或 alive worker，报告真实残留，不宣称强制停止。
+- Server2 的主动发现、Outbox chat、UDP 控制广播、Recovery Worker 短消息重发和分片窗口推进都经过进程级发送门控；已准入 Dispatcher handler 可在 drain 阶段完成 ACK/Fragment 响应。
+- 真实子进程测试覆盖：SIGTERM 时有一个真实 HTTP Executor handler 阻塞在 Socket recv，关闭活动连接后 handler finally 执行；主 TCP、health TCP、UDP 端口均释放；shutdown report 检查 Future、Executor workers、后台线程和活动连接均无残留。
+- 启动回滚测试：预先占用主 TCP 端口后启动 Server2，确认没有启动 health / UDP / offline detector / cmd cleaner 线程，health 与 UDP 端口仍可绑定。
+- CI Run [47801533284](https://github.com/shua00/rebackmyphone3test/actions/runs/47801533284) 第一次尝试失败，Python 650 tests 中只有一个 chat.py 子进程用例遇到临时 HTTP 端口冲突（Errno 98）；Server2 验收测试通过。仅重跑失败 job 后 attempt 2 全绿：Python、Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型全部 success；Android Build 按路径过滤 skipped。
+- 当前隔离分支最新 HEAD：`2757688ad3d52df55fa912f688c0a8756cbab69d`。完整审计记录见 `docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md`。
+- 剩余风险：Rescue2 HTTP daemon request handler 未证明上传事务级 drain；Server2 Executor 在 2 秒等待后仍有任务时只报告残留，Python 无法安全强杀任意线程；SQLite schema 初始化长锁、HTTP 慢上传、UDP Fragment/ACK 高压并发停止仍未覆盖；Armbian systemd StopTimeout 10 秒、Termux/Windows 交互终端及物理 LAN/OEM 场景尚未实测。
+- Python 三服务进程退出治理子项已通过隔离 CI，但 Stage 0 仍为 `IN_PROGRESS / NOT EXIT`。TS-NET-01 的整体审计线与其他五条审计线仍须按各自 Exit 条件核验。顺序严格保持：`Stage 0 Exit → Framework Design Freeze → Implementation`。
+- 下一步回到 Stage 0 总控审计，核对六条审计线剩余证据与 Exit 条件；本专题不提前启动大规模实现或框架冻结。
