@@ -929,6 +929,20 @@ public class TrackingServicePeerChallengeHandlerTest {
 
 
 
+    private static final class CountingDatagramSocket extends DatagramSocket {
+        volatile int sendCalls;
+
+        CountingDatagramSocket(InetSocketAddress bindAddress) throws java.net.SocketException {
+            super(bindAddress);
+        }
+
+        @Override
+        public void send(DatagramPacket packet) throws java.io.IOException {
+            sendCalls++;
+            super.send(packet);
+        }
+    }
+
     private static final class ForwardingDatagramSocket extends DatagramSocket {
         private final InetAddress forwardAddress;
         private final int forwardPort;
@@ -1300,7 +1314,7 @@ public class TrackingServicePeerChallengeHandlerTest {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
         TrackingService service = controller.get();
-        DatagramSocket oldSocket = null;
+        CountingDatagramSocket oldSocket = null;
         DatagramSocket replacementSocket = null;
         LanPathResourceOwner oldOwner = null;
         LanPathResourceOwner replacementOwner = null;
@@ -1339,8 +1353,8 @@ public class TrackingServicePeerChallengeHandlerTest {
             assertNotNull(version);
             String fingerprint = path.diagnosticFingerprint();
             oldOwner = new LanPathResourceOwner(version, lifecycle);
-            oldSocket = new DatagramSocket(null);
-            oldSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            oldSocket = new CountingDatagramSocket(
+                    new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
             oldLease = runtime.register(fingerprint, oldSocket, version, oldOwner);
             LanChatDispatchContext oldContext = LanChatDispatchContext.capture(
                     runtime, oldSocket, fingerprint, oldLease.generation);
@@ -1454,6 +1468,8 @@ public class TrackingServicePeerChallengeHandlerTest {
                     store.isTargetAcked(finalMessageId, peerId));
             assertTrue("replacement route remains current; the drop is caused by the old ingress Context gate",
                     replacementContext.isCurrent());
+            assertEquals("ACK Receipt may persist ACKs but must never authorize a send on the retired Socket",
+                    0, oldSocket.sendCalls);
 
             assertEquals("same-path replacement does not create a second listener",
                     1, runtime.unicastListenerCount());
