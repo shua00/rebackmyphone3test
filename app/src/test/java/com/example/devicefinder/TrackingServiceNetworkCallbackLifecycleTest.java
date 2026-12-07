@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowConnectivityManager;
 
 import java.lang.reflect.Field;
-import java.util.Set;
+import java.lang.reflect.Method;
 
 /**
  * Verifies application-side registration ownership and callback entry points.
@@ -42,6 +42,12 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
         ConnectivityManager cm = service.getSystemService(ConnectivityManager.class);
         ShadowConnectivityManager shadow = Shadows.shadowOf(cm);
         try {
+            // Startup performs location work before callback registration on a worker thread.
+            // Invoke the registration seam directly so this test is deterministic and scoped
+            // to registration ownership rather than startup scheduling.
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            register.invoke(service);
             ConnectivityManager.NetworkCallback defaultCallback =
                     (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
             ConnectivityManager.NetworkCallback wifiCallback =
