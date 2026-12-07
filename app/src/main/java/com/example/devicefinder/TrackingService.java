@@ -1609,7 +1609,8 @@ public class TrackingService extends Service implements LocationListener {
         // These tasks read current system state, so callback bursts are safely coalesced.
         if ("peer-route-refresh".equals(taskName)
                 || "wifi-lan-refresh".equals(taskName)
-                || "network-refresh".equals(taskName)) {
+                || "network-refresh".equals(taskName)
+                || "hotspot-path-refresh".equals(taskName)) {
             executeCoalescedMaintenance(taskName, task);
             return;
         }
