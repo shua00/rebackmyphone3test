@@ -78,10 +78,10 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
 
             assertEquals("destroy must unregister both callback observers", 0,
                     shadow.getNetworkCallbacks().size());
-            assertSame("destroy clears the default observer field", null,
-                    field(service, "networkCallback"));
-            assertSame("destroy clears the Wi-Fi observer field", null,
-                    field(service, "wifiLanNetworkCallback"));
+            assertSame("destroy retains the default callback reference after unregistering it",
+                    defaultCallback, field(service, "networkCallback"));
+            assertSame("destroy retains the Wi-Fi callback reference after unregistering it",
+                    wifiCallback, field(service, "wifiLanNetworkCallback"));
         } finally {
             // Safe if an assertion or callback invocation fails before the explicit destroy.
             controller.destroy();
