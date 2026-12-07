@@ -166,6 +166,28 @@ public final class LanNetworkPath {
         return wifiTransport && !vpnTransport;
     }
 
+    /**
+     * A local interface already owned by a non-Wi-Fi Android Network must not be
+     * reclassified as an unrepresented hotspot/AP candidate. Unknown or non-Wi-Fi
+     * Network transports are excluded; only a pure Wi-Fi Network is retained here.
+     * This does not classify orphan interfaces that ConnectivityManager does not expose.
+     */
+    static boolean isExcludedLocalCandidateTransport(boolean wifiTransport,
+            boolean cellularTransport, boolean vpnTransport, boolean ethernetTransport,
+            boolean bluetoothTransport) {
+        return !wifiTransport || cellularTransport || vpnTransport
+                || ethernetTransport || bluetoothTransport;
+    }
+
+    static boolean isExcludedLocalCandidateNetwork(NetworkCapabilities capabilities) {
+        return capabilities == null || isExcludedLocalCandidateTransport(
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH));
+    }
+
     static boolean isUsableLanIpv4(Inet4Address address) {
         return address != null && address.isSiteLocalAddress()
                 && !address.isAnyLocalAddress() && !address.isLoopbackAddress()

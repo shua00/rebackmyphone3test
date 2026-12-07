@@ -26,6 +26,21 @@ public class LanNetworkPathTransportMatrixTest {
         assertFalse("VPN must be excluded even if Wi-Fi is also advertised",
                 LanNetworkPath.isWifiLanTransport(true, true));
 
+        assertFalse("a pure Wi-Fi Network does not exclude itself from the local candidate filter",
+                LanNetworkPath.isExcludedLocalCandidateTransport(true, false, false, false, false));
+        assertTrue("Ethernet-only Network interfaces cannot be reclassified as AP candidates",
+                LanNetworkPath.isExcludedLocalCandidateTransport(false, false, false, true, false));
+        assertTrue("Bluetooth-only Network interfaces cannot be reclassified as AP candidates",
+                LanNetworkPath.isExcludedLocalCandidateTransport(false, false, false, false, true));
+        assertTrue("cellular interfaces remain excluded",
+                LanNetworkPath.isExcludedLocalCandidateTransport(false, true, false, false, false));
+        assertTrue("VPN interfaces remain excluded",
+                LanNetworkPath.isExcludedLocalCandidateTransport(false, false, true, false, false));
+        assertTrue("mixed Wi-Fi/Ethernet Network is not a pure Wi-Fi candidate source",
+                LanNetworkPath.isExcludedLocalCandidateTransport(true, false, false, true, false));
+        assertTrue("unknown Network transport cannot establish Wi-Fi AP provenance",
+                LanNetworkPath.isExcludedLocalCandidateTransport(false, false, false, false, false));
+
         assertTrue("VPN label must win over an underlying Wi-Fi transport bit",
                 "VPN".equals(TrackingService.classifyNetworkTransport(true, true, false, false)));
         assertTrue("Wi-Fi remains the active transport label without VPN",

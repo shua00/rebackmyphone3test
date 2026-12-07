@@ -2707,12 +2707,11 @@ public class TrackingService extends Service implements LocationListener {
                 NetworkCapabilities capabilities = cm.getNetworkCapabilities(network);
                 if (capabilities == null)
                     throw new java.io.IOException("Incomplete Network capabilities snapshot");
-                if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                        || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                if (LanNetworkPath.isExcludedLocalCandidateNetwork(capabilities)) {
                     LinkProperties links = cm.getLinkProperties(network);
                     if (links == null || links.getInterfaceName() == null
                             || links.getInterfaceName().isEmpty())
-                        throw new java.io.IOException("Incomplete cellular/VPN interface snapshot");
+                        throw new java.io.IOException("Incomplete non-Wi-Fi Network interface snapshot");
                     excludedInterfaces.add(links.getInterfaceName());
                 }
             }
