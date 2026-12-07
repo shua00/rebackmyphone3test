@@ -2,6 +2,10 @@ package com.example.devicefinder;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 import android.net.ConnectivityManager;
 import android.net.NetworkRequest;
@@ -38,6 +42,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         static int failure = FAIL_NONE;
         static int requestRegistrationCount = 0;
         static boolean failUnregister = false;
+        static int failUnregisterAttempts = 0;
         static final Set<ConnectivityManager.NetworkCallback> callbacks = new HashSet<>();
 
         @Implementation(minSdk = 21)
@@ -65,7 +70,8 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
 
         @Implementation(minSdk = 21)
         protected void unregisterNetworkCallback(ConnectivityManager.NetworkCallback callback) {
-            if (failUnregister) {
+            if (failUnregister || failUnregisterAttempts > 0) {
+                if (failUnregisterAttempts > 0) failUnregisterAttempts--;
                 throw new SecurityException("injected callback unregister failure");
             }
             callbacks.remove(callback);
@@ -78,6 +84,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
         FailingConnectivityManagerShadow.callbacks.clear();
         FailingConnectivityManagerShadow.requestRegistrationCount = 0;
         FailingConnectivityManagerShadow.failUnregister = false;
+        FailingConnectivityManagerShadow.failUnregisterAttempts = 0;
     }
 
     private static Object field(Object target, String name) throws Exception {
@@ -146,7 +153,7 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
 
     @Test
     @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
-    public void api25UnregisterFailureLeavesSystemCallbackDespiteClearedFields() throws Exception {
+    public void api25UnregisterFailureRetainsHandleAndBlocksDuplicateRegistration() throws Exception {
         FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_WIFI;
         FailingConnectivityManagerShadow.failUnregister = true;
         ServiceController<TrackingService> controller =
@@ -157,11 +164,90 @@ public class TrackingServiceNetworkCallbackRegistrationRollbackTest {
             register.setAccessible(true);
             register.invoke(service);
 
-            assertNull("service clears default observer field even when rollback unregister fails",
-                    field(service, "networkCallback"));
-            assertNull("service clears Wi-Fi observer field after registration failure",
+            ConnectivityManager.NetworkCallback retained =
+                    (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
+            assertNotNull("failed unregister must retain the only default observer handle", retained);
+            assertNull("Wi-Fi registration failed before it entered the framework", 
                     field(service, "wifiLanNetworkCallback"));
             assertEquals("failed unregister leaves one callback registered in system-side model", 1,
+                    FailingConnectivityManagerShadow.callbacks.size());
+
+            FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_NONE;
+            register.invoke(service);
+            assertSame("cleanup failure must preserve the original handle", retained,
+                    field(service, "networkCallback"));
+            assertEquals("new registration must be blocked while stale callback cleanup fails", 1,
+                    FailingConnectivityManagerShadow.callbacks.size());
+            assertEquals("no second Wi-Fi registration attempt is allowed", 1,
+                    FailingConnectivityManagerShadow.requestRegistrationCount);
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void api25RetryCleansRetainedCallbackBeforeRegisteringFreshPair() throws Exception {
+        FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_WIFI;
+        FailingConnectivityManagerShadow.failUnregisterAttempts = 1;
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try {
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            register.invoke(service);
+
+            ConnectivityManager.NetworkCallback stale =
+                    (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
+            assertNotNull("first unregister failure must preserve the stale callback handle", stale);
+            assertEquals("one framework callback remains after injected first unregister failure", 1,
+                    FailingConnectivityManagerShadow.callbacks.size());
+
+            FailingConnectivityManagerShadow.failure = FailingConnectivityManagerShadow.FAIL_NONE;
+            register.invoke(service);
+
+            ConnectivityManager.NetworkCallback freshDefault =
+                    (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
+            assertNotNull(freshDefault);
+            assertNotSame("retry must replace the stale callback only after successful cleanup",
+                    stale, freshDefault);
+            assertEquals("retry leaves exactly one complete pair registered", 2,
+                    FailingConnectivityManagerShadow.callbacks.size());
+            assertTrue(FailingConnectivityManagerShadow.callbacks.contains(freshDefault));
+            assertTrue(FailingConnectivityManagerShadow.callbacks.contains(
+                    (ConnectivityManager.NetworkCallback) field(service, "wifiLanNetworkCallback")));
+            assertEquals("stale callback must not remain registered", false,
+                    FailingConnectivityManagerShadow.callbacks.contains(stale));
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test
+    @Config(sdk = 25, shadows = FailingConnectivityManagerShadow.class)
+    public void api25DestroyRetainsHandlesWhenFrameworkUnregisterFails() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        TrackingService service = controller.get();
+        try {
+            Method register = TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+            register.setAccessible(true);
+            register.invoke(service);
+            ConnectivityManager.NetworkCallback defaultCallback =
+                    (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
+            ConnectivityManager.NetworkCallback wifiCallback =
+                    (ConnectivityManager.NetworkCallback) field(service, "wifiLanNetworkCallback");
+            assertEquals(2, FailingConnectivityManagerShadow.callbacks.size());
+
+            FailingConnectivityManagerShadow.failUnregister = true;
+            controller.destroy();
+
+            assertSame("destroy must not discard a callback handle after unregister failure",
+                    defaultCallback, field(service, "networkCallback"));
+            assertSame("destroy must retain the Wi-Fi callback handle too",
+                    wifiCallback, field(service, "wifiLanNetworkCallback"));
+            assertEquals("persistent framework failure leaves both callbacks in the shadow model", 2,
                     FailingConnectivityManagerShadow.callbacks.size());
         } finally {
             controller.destroy();
