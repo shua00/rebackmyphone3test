@@ -61,33 +61,94 @@ public final class LanNetworkPath {
     }
 
     /**
-     * Enumerate all active, non-loopback, site-local IPv4 interfaces. Do not guess AP interface
-     * names: OEMs use different names, and the same name can mean different roles across devices.
-     * Results are candidates only; caller must correlate them with routes/Network snapshots.
+     * Small injectable boundary around OS interface enumeration. A source must either return
+     * a complete interface snapshot or throw; partial results must never be published.
      */
-    public static List<LanNetworkPath> enumerateLocalInterfaceCandidates() throws SocketException {
-        List<LanNetworkPath> result = new ArrayList<>();
+    interface InterfaceSnapshotSource {
+        List<InterfaceSnapshot> snapshot() throws SocketException;
+    }
+
+    static final class InterfaceAddressSnapshot {
+        final Inet4Address address;
+        final int prefixLength;
+        final Inet4Address broadcastAddress;
+
+        InterfaceAddressSnapshot(Inet4Address address, int prefixLength,
+                Inet4Address broadcastAddress) {
+            this.address = address;
+            this.prefixLength = prefixLength;
+            this.broadcastAddress = broadcastAddress;
+        }
+    }
+
+    static final class InterfaceSnapshot {
+        final String name;
+        final boolean up;
+        final boolean loopback;
+        final List<InterfaceAddressSnapshot> addresses;
+
+        InterfaceSnapshot(String name, boolean up, boolean loopback,
+                List<InterfaceAddressSnapshot> addresses) {
+            this.name = name;
+            this.up = up;
+            this.loopback = loopback;
+            this.addresses = addresses == null ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(addresses));
+        }
+    }
+
+    private static final InterfaceSnapshotSource SYSTEM_INTERFACE_SOURCE = () -> {
+        List<InterfaceSnapshot> snapshots = new ArrayList<>();
         Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-        if (interfaces == null) return Collections.emptyList();
+        if (interfaces == null) return snapshots;
         while (interfaces.hasMoreElements()) {
             NetworkInterface networkInterface = interfaces.nextElement();
             if (networkInterface == null) continue;
+            // Do not turn a transient per-interface inspection failure into an apparently
+            // complete snapshot: the interface may be the AP path currently being reconciled.
+            final boolean up;
+            final boolean loopback;
             try {
-                if (!networkInterface.isUp() || networkInterface.isLoopback()) continue;
+                up = networkInterface.isUp();
+                loopback = networkInterface.isLoopback();
             } catch (SocketException unavailable) {
-                continue;
+                throw new SocketException("Unable to inspect interface "
+                        + networkInterface.getName() + ": " + unavailable.getMessage());
             }
+            List<InterfaceAddressSnapshot> addresses = new ArrayList<>();
             for (InterfaceAddress entry : networkInterface.getInterfaceAddresses()) {
                 if (entry == null || !(entry.getAddress() instanceof Inet4Address)) continue;
-                Inet4Address address = (Inet4Address) entry.getAddress();
-                if (!isUsableLanIpv4(address)) continue;
-                int prefix = entry.getNetworkPrefixLength();
-                if (prefix < 1 || prefix > 32) continue;
                 InetAddress rawBroadcast = entry.getBroadcast();
-                Inet4Address broadcast = rawBroadcast instanceof Inet4Address
-                        ? (Inet4Address) rawBroadcast : null;
-                result.add(localInterfaceCandidate(networkInterface.getName(),
-                        address, prefix, broadcast));
+                addresses.add(new InterfaceAddressSnapshot((Inet4Address) entry.getAddress(),
+                        entry.getNetworkPrefixLength(),
+                        rawBroadcast instanceof Inet4Address ? (Inet4Address) rawBroadcast : null));
+            }
+            snapshots.add(new InterfaceSnapshot(networkInterface.getName(), up, loopback, addresses));
+        }
+        return snapshots;
+    };
+
+    /** Enumerate active, non-loopback, site-local IPv4 interfaces as candidates only. */
+    public static List<LanNetworkPath> enumerateLocalInterfaceCandidates() throws SocketException {
+        return enumerateLocalInterfaceCandidates(SYSTEM_INTERFACE_SOURCE);
+    }
+
+    /** Package-private injectable overload for deterministic completeness and failure tests. */
+    static List<LanNetworkPath> enumerateLocalInterfaceCandidates(InterfaceSnapshotSource source)
+            throws SocketException {
+        if (source == null) throw new SocketException("Interface snapshot source unavailable");
+        List<InterfaceSnapshot> snapshots = source.snapshot();
+        if (snapshots == null) throw new SocketException("Interface snapshot is incomplete");
+        List<LanNetworkPath> result = new ArrayList<>();
+        for (InterfaceSnapshot snapshot : snapshots) {
+            if (snapshot == null || snapshot.name == null || snapshot.name.isEmpty())
+                throw new SocketException("Interface snapshot contains an unidentified interface");
+            if (!snapshot.up || snapshot.loopback) continue;
+            for (InterfaceAddressSnapshot entry : snapshot.addresses) {
+                if (entry == null || !isUsableLanIpv4(entry.address)) continue;
+                if (entry.prefixLength < 1 || entry.prefixLength > 32) continue;
+                result.add(localInterfaceCandidate(snapshot.name, entry.address,
+                        entry.prefixLength, entry.broadcastAddress));
             }
         }
         return Collections.unmodifiableList(result);
