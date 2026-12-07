@@ -8985,21 +8985,26 @@ class W:
  def close(self):self.closed=True;return self.s.close()
  def __getattr__(self,n):return getattr(self.s,n)
 def sf(*a,**k):
- x=W(rs.socket(*a,**k));created.append(x);return x
+ x=W(rs.socket(*a,**k))
+ if len(a)>1 and a[1]==rs.SOCK_DGRAM:created.append(x)
+ return x
 m.socket=type("S",(),{"socket":staticmethod(sf),"AF_INET":rs.AF_INET,"SOCK_DGRAM":rs.SOCK_DGRAM,"SOCK_STREAM":rs.SOCK_STREAM,"timeout":rs.timeout,"SOL_SOCKET":rs.SOL_SOCKET,"SO_REUSEADDR":rs.SO_REUSEADDR,"SO_BROADCAST":rs.SO_BROADCAST})
 def sl(sec):
  if len(created)==1 and not os.path.exists(marker):
   open(marker,"w").close();deadline=rt.time()+15
   while not os.path.exists(release) and rt.time()<deadline:rt.sleep(.01)
   if not os.path.exists(release):raise RuntimeError("release timeout")
+  open(rebound,"w").close()
  else:rt.sleep(.01)
 m.time=type("T",(),{"sleep":staticmethod(sl),"time":staticmethod(rt.time)})
 m._PROCESS_SHUTDOWN_EVENT.wait=sl
 threading.Thread(target=m.health_server,daemon=True).start();threading.Thread(target=m.udp_listener,daemon=True).start()
 deadline=rt.time()+15
 while rt.time()<deadline:
- if len(created)>1 and m.UDP_LISTENER_SOCKET is created[-1] and created[0].closed:
-  open(rebound,"w").close();break
+ if os.path.exists(rebound):
+  if m.UDP_LISTENER_SOCKET is not created[0] or created[0].closed:
+   raise RuntimeError("transient receive retry did not retain the active UDP socket")
+  break
  rt.sleep(.01)
 while True:rt.sleep(1)
 """

@@ -42,6 +42,7 @@ server2.py — 全功能同步服务（v2 协议稳定版）
 """
 
 import socket
+import errno
 import json
 import datetime
 import threading
@@ -2025,7 +2026,19 @@ def udp_listener():
                 except OSError as recv_err:
                     if _PROCESS_SHUTDOWN_EVENT.is_set():
                         break
-                    raise recv_err
+                    # A transient receive error does not invalidate the bound UDP
+                    # socket. Keep the current generation published and usable for
+                    # outbound chat while the receive path backs off. Only errors
+                    # that prove the descriptor is unusable trigger outer rebind.
+                    fatal_socket_errnos = {
+                        errno.EBADF, errno.ENOTSOCK, 10038,  # WSAENOTSOCK
+                    }
+                    if recv_err.errno in fatal_socket_errnos:
+                        raise recv_err
+                    print(f"⚠️ UDP recv 暂时失败，保留当前 Socket 并退避重试: {recv_err}")
+                    if _PROCESS_SHUTDOWN_EVENT.wait(5.0):
+                        break
+                    continue
                 if _PROCESS_SHUTDOWN_EVENT.is_set():
                     break
                 if data[:1] == b"{":
