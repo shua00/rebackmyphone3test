@@ -225,4 +225,131 @@ public class LanChatDispatchContextTest {
         }
     }
 
+
+    @Test public void samePathSocketReplacementRejectsOldContextAndAllowsNewLeaseUdpSend()
+            throws Exception {
+        LanNetworkPath path = path();
+        LanPathLifecycle lifecycle = new LanPathLifecycle("same-path-replace-epoch");
+        LanPathVersion version = lifecycle.reconcileCompletePlan(
+                Collections.singletonList(path)).current.versionFor(path.identity());
+        LanDispatchGate gate = new LanDispatchGate("same-path-replace-epoch");
+        LanChatListenerRuntime runtime = new LanChatListenerRuntime(new LanChatPathRegistry());
+        LanChatPathDatagramSender sender = new LanChatPathDatagramSender(gate, lifecycle);
+        LanPathResourceOwner oldOwner = new LanPathResourceOwner(version, lifecycle);
+        LanPathResourceOwner newOwner = new LanPathResourceOwner(version, lifecycle);
+        DatagramSocket oldSocket = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+        DatagramSocket newSocket = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+        DatagramSocket receiver = new DatagramSocket(
+                new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+        receiver.setSoTimeout(500);
+        try {
+            LanChatListenerRuntime.Lease oldLease =
+                    runtime.register("same-path", oldSocket, version, oldOwner);
+            LanChatDispatchContext oldContext = LanChatDispatchContext.capture(
+                    runtime, oldSocket, "same-path", oldLease.generation);
+            assertNotNull(oldContext);
+            final LanChatListenerRuntime.Lease[] replacement = new LanChatListenerRuntime.Lease[1];
+            gate.withPathWrite(path.identity(), () -> {
+                oldOwner.revoke();
+                assertTrue(runtime.remove(oldLease));
+                replacement[0] = runtime.register("same-path", newSocket, version, newOwner);
+            });
+            assertNotNull(replacement[0]);
+            assertNotEquals(oldLease.resourceLeaseId, replacement[0].resourceLeaseId);
+            assertFalse(oldContext.isCurrent());
+            assertTrue(runtime.isCurrent(replacement[0]));
+
+            byte[] oldPayload = "old-socket-must-not-send".getBytes("UTF-8");
+            try {
+                sender.send(oldContext, new DatagramPacket(oldPayload, oldPayload.length,
+                        InetAddress.getByName("127.0.0.1"), receiver.getLocalPort()));
+                fail("old Socket Lease must be rejected after same-path replacement");
+            } catch (java.net.SocketException expected) { }
+            try {
+                receiver.receive(new DatagramPacket(new byte[256], 256));
+                fail("old Socket must emit zero datagrams after replacement");
+            } catch (java.net.SocketTimeoutException expectedNoOldDatagram) { }
+
+            LanChatDispatchContext newContext = LanChatDispatchContext.capture(
+                    runtime, newSocket, "same-path", replacement[0].generation);
+            assertNotNull(newContext);
+            byte[] newPayload = "new-socket-authorized".getBytes("UTF-8");
+            sender.send(newContext, new DatagramPacket(newPayload, newPayload.length,
+                    InetAddress.getByName("127.0.0.1"), receiver.getLocalPort()));
+            DatagramPacket received = new DatagramPacket(new byte[256], 256);
+            receiver.receive(received);
+            assertEquals("new-socket-authorized",
+                    new String(received.getData(), received.getOffset(), received.getLength(), "UTF-8"));
+        } finally {
+            oldSocket.close();
+            newSocket.close();
+            receiver.close();
+        }
+    }
+
+    @Test public void reappearedPathGenerationRejectsOldContextAndAllowsNewGenerationUdpSend()
+            throws Exception {
+        LanNetworkPath path = path();
+        LanPathLifecycle lifecycle = new LanPathLifecycle("cross-generation-epoch");
+        LanPathVersion oldVersion = lifecycle.reconcileCompletePlan(
+                Collections.singletonList(path)).current.versionFor(path.identity());
+        LanDispatchGate gate = new LanDispatchGate("cross-generation-epoch");
+        LanChatListenerRuntime runtime = new LanChatListenerRuntime(new LanChatPathRegistry());
+        LanChatPathDatagramSender sender = new LanChatPathDatagramSender(gate, lifecycle);
+        LanPathResourceOwner oldOwner = new LanPathResourceOwner(oldVersion, lifecycle);
+        DatagramSocket oldSocket = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+        DatagramSocket newSocket = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+        DatagramSocket receiver = new DatagramSocket(
+                new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+        receiver.setSoTimeout(500);
+        try {
+            LanChatListenerRuntime.Lease oldLease =
+                    runtime.register("reappeared-path", oldSocket, oldVersion, oldOwner);
+            LanChatDispatchContext oldContext = LanChatDispatchContext.capture(
+                    runtime, oldSocket, "reappeared-path", oldLease.generation);
+            assertNotNull(oldContext);
+
+            final LanPathVersion[] newVersion = new LanPathVersion[1];
+            gate.withPathWrite(path.identity(), () -> {
+                lifecycle.reconcileCompletePlan(Collections.<LanNetworkPath>emptyList());
+                oldOwner.revoke();
+                assertTrue(runtime.remove(oldLease));
+                newVersion[0] = lifecycle.reconcileCompletePlan(
+                        Collections.singletonList(path)).current.versionFor(path.identity());
+            });
+            assertNotNull(newVersion[0]);
+            assertEquals(oldVersion.pathGeneration + 1L, newVersion[0].pathGeneration);
+            LanPathResourceOwner newOwner = new LanPathResourceOwner(newVersion[0], lifecycle);
+            LanChatListenerRuntime.Lease newLease =
+                    runtime.register("reappeared-path", newSocket, newVersion[0], newOwner);
+            assertFalse(oldContext.isCurrent());
+
+            byte[] oldPayload = "retired-generation-must-not-send".getBytes("UTF-8");
+            try {
+                sender.send(oldContext, new DatagramPacket(oldPayload, oldPayload.length,
+                        InetAddress.getByName("127.0.0.1"), receiver.getLocalPort()));
+                fail("old Path Generation must be rejected after path reappearance");
+            } catch (java.net.SocketException expected) { }
+            try {
+                receiver.receive(new DatagramPacket(new byte[256], 256));
+                fail("retired generation must emit zero datagrams");
+            } catch (java.net.SocketTimeoutException expectedNoOldDatagram) { }
+
+            LanChatDispatchContext newContext = LanChatDispatchContext.capture(
+                    runtime, newSocket, "reappeared-path", newLease.generation);
+            assertNotNull(newContext);
+            byte[] newPayload = "new-generation-authorized".getBytes("UTF-8");
+            sender.send(newContext, new DatagramPacket(newPayload, newPayload.length,
+                    InetAddress.getByName("127.0.0.1"), receiver.getLocalPort()));
+            DatagramPacket received = new DatagramPacket(new byte[256], 256);
+            receiver.receive(received);
+            assertEquals("new-generation-authorized",
+                    new String(received.getData(), received.getOffset(), received.getLength(), "UTF-8"));
+        } finally {
+            oldSocket.close();
+            newSocket.close();
+            receiver.close();
+        }
+    }
+
 }
