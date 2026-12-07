@@ -1,6 +1,7 @@
 package com.example.devicefinder;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -55,6 +56,8 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
 
             assertNotNull("default-route observer should be registered", defaultCallback);
             assertNotNull("Wi-Fi observer should be registered", wifiCallback);
+            assertTrue("pair state is published only after both registrations succeed",
+                    (Boolean) field(service, "networkCallbacksRegistered"));
             assertEquals("both independent observers should be registered", 2,
                     shadow.getNetworkCallbacks().size());
             assertTrue(shadow.getNetworkCallbacks().contains(defaultCallback));
@@ -78,6 +81,8 @@ public class TrackingServiceNetworkCallbackLifecycleTest {
 
             assertEquals("destroy must unregister both callback observers", 0,
                     shadow.getNetworkCallbacks().size());
+            assertFalse("destroy clears the registered-pair state",
+                    (Boolean) field(service, "networkCallbacksRegistered"));
             assertSame("destroy retains the default callback reference after unregistering it",
                     defaultCallback, field(service, "networkCallback"));
             assertSame("destroy retains the Wi-Fi callback reference after unregistering it",
