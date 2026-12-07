@@ -194,3 +194,29 @@
 - 代码提交：`72f4c66e7e14496a5b66cedfb9fec1dcf25bd4a1`；CI Run [47916893507](https://github.com/shua00/rebackmyphone3test/actions/runs/47916893507) 精确匹配，8/8 Jobs success。Android testDebugUnitTest、Debug/Release APK success；Python 650 tests / 1 skipped；Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型 success。
 - 该结果关闭“Store 在已过期 deadline 后仍可能新增 target”这一动态证据缺口；不关闭 compatibility cache 与 handler 的完整跨层竞态，也不改变 WINDOW 策略、协议或生产运行时代码。
 - 当前隔离分支 HEAD：`72f4c66e7e14496a5b66cedfb9fec1dcf25bd4a1`。生产分支运行时代码未修改；Stage 0 仍 `IN_PROGRESS / DRAFT / NOT EXIT`。
+
+
+## 10. Fragment continuation 旧 Socket 发送竞态核查（2026-12-08）
+
+### 10.1 现有动态证据重新分类
+
+- `destroyDrainsAcceptedAuthenticatedFragmentBeforeClosingStoreAndSuppressesFinalAck`：证明已接受的 Fragment/Inbox 持久化工作可在 Destroy 后完成，Store 在 IO executor drain 后才关闭；最终 `chat.ack` 不会在 Service Epoch / ingress Lease 撤销后发出。
+- `destroyRejectsFragmentWindowContinuationAfterPersistingAuthenticatedAckBitmap`：证明 authenticated Fragment ACK bitmap 已持久化，且续传尚停留在 Fragment Send executor 提交屏障时，Destroy 关闭 executor 后会拒绝迟到的 continuation；coalescing key 被清理，bitmap 在 Store reopen 后仍存在。
+- 第二项不是“continuation 已进入执行体、通过初始 context 检查、在 Store 读取期间被撤销”的竞态测试；不能据此声称已证明旧 Socket 的实际发送计数为零。
+
+### 10.2 生产路径核查
+
+- `advanceLanChatFragmentWindow()` 在入口检查 `serviceDestroyed`、Store 和 `ingressContext.isCurrent()`，读取 pending message、target、Fragment ACK bitmap 后，在每个 Fragment dispatch 前再次检查 context。
+- 最终发送进入 `dispatchLanChatTargetPacket()` → `sendLanUdpPacket()` → `LanChatPathDatagramSender.send()`。
+- `LanChatPathDatagramSender` 最终通过 `LanChatDispatchContext.dispatch()` 与 `LanDispatchGate` 在 Service/Path read gate 内重新授权，只有授权仍有效才执行实际 `DatagramSocket.send()`。因此“初始检查之后发生撤销”的安全性依赖最终 gate，而不只依赖前置 `isCurrent()`。
+- 当前 Service 的 `lanChatPathDatagramSender` 是 final 字段；`LanChatStore` 是 final 类，无法通过普通子类覆写 `loadPending()` 插入确定性 latch。现有测试也没有一个在生产 Fragment continuation 的 Store 读取边界上可直接阻塞/释放的注入点。
+
+### 10.3 本轮结论与证据边界
+
+- 已确认生产发送链存在最终 gate 授权；这属于源码路径审计，不等同于动态竞态证明。
+- 本轮没有新增弱化测试，也没有为测试而修改生产运行时代码或增加测试专用生产 seam。
+- “已接受持久化可完成”与“撤销后旧 Socket 不可发送”仍是两项独立验收条件。后者尚缺 TrackingService continuation 集成层的确定性并发注入及真实 UDP 接收计数断言。
+- 下一批优先评估不改变生产行为的测试构造：通过 Path write gate 与实际 UDP loopback receiver，在最终 sender gate 前后建立可观测屏障；若无法证明 continuation 已到达最终发送点，则必须继续标记为未验证，不能用线程状态猜测替代。
+- 同路径 Socket 替换与跨 Generation 替换也必须分别覆盖；不能把 Service Destroy 的旧 Socket 测试外推为 rebind/replacement 证明。
+
+Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`；本节不构成 TS-NET-01 Exit。
