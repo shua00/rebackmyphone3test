@@ -2432,3 +2432,15 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 剩余风险：Rescue2 HTTP daemon request handler 未证明上传事务级 drain；Server2 Executor 在 2 秒等待后仍有任务时只报告残留，Python 无法安全强杀任意线程；SQLite schema 初始化长锁、HTTP 慢上传、UDP Fragment/ACK 高压并发停止仍未覆盖；Armbian systemd StopTimeout 10 秒、Termux/Windows 交互终端及物理 LAN/OEM 场景尚未实测。
 - Python 三服务进程退出治理子项已通过隔离 CI，但 Stage 0 仍为 `IN_PROGRESS / NOT EXIT`。TS-NET-01 的整体审计线与其他五条审计线仍须按各自 Exit 条件核验。顺序严格保持：`Stage 0 Exit → Framework Design Freeze → Implementation`。
 - 下一步回到 Stage 0 总控审计，核对六条审计线剩余证据与 Exit 条件；本专题不提前启动大规模实现或框架冻结。
+
+
+## 2026-12-07 续：TS-NET-01 Android Registry-admission marker 真实 SQLite 锁竞争
+
+- 新增隔离测试 `TrackingServicePeerChallengeHandlerTest.durableRegistryMarkerTransactionMayCommitAfterListenerRevokeWithoutRestoringOldRoute`，提交 `22f70e09b3b04a73a2670016bc0b9ce6f1c6917b`。
+- 测试先通过真实 `LanChatStore.upsertPeer()` 写入已认证的 Peer/Endpoint/Path/Generation/Service Instance，再由当前 Listener 的 `LanChatPathRegistry.recordVerifiedPeer()` 完成精确 Route admission。
+- 第二个 SQLite connection 持有真实 writer transaction；独立 worker 调用生产 `LanChatStore.markPeerRouteRegistryAdmitted()` 并在 SQLite marker transaction 内受阻。测试在该 transaction 未提交时撤销精确 `LanPathResourceOwner` 和 `LanChatListenerRuntime.Lease`，再释放 DB lock。
+- 验收结果：marker transaction 可以在 revoke 后完成 durable CAS（`verified_route_admitted=1`），但旧 Registry binding 仍不存在，旧 `LanChatDispatchContext` 仍 stale，旧 Socket 的 `isCurrentLanChatTargetBinding()` 仍拒绝。证明 durable admission fact 与 retired Listener send authority 分离。
+- 两个早期测试屏障尝试失败并保留在 Git 历史：`0b10a61` 在持有 Registry monitor 时挡住了 `context.isCurrent()` 的前置 Registry 查询；`145a470` 的第二屏障同样挡在 `context.isCurrent()`，没有到达目标 Registry 方法。最终测试改为直接锁定真实 Store marker transaction，不添加生产测试 hook，也不改变运行时代码。
+- CI Run [47834069267](https://github.com/shua00/rebackmyphone3test/actions/runs/47834069267) 对应 SHA `22f70e0`，全部适用 jobs 成功；Android `testDebugUnitTest`、Debug APK、Release APK 成功；Python 650 tests / 1 skipped；Windows Socket Binding、Linux/Windows 三节点模拟器、Linux/Windows Rescue2 参考模型通过。Android Build 未跳过。
+- 本测试是 Store marker transaction 与 revoke 的真实 SQLite writer-lock 竞争验证；不是完整 peer.ack handler 的端到端阻塞测试。已有 handler 测试仍覆盖 marker 后 Context stale 检查与 compatibility cache 行为；same-path replacement 与 changed-generation 拒绝继续由原有测试覆盖。
+- 生产分支运行时代码未修改。Stage 0 仍 `IN_PROGRESS / NOT EXIT`；TS-NET-01 仍有 compatibility cache/WINDOW recipient snapshot 动态边界、ACK receipt/Fragment ingress、真实网络/OEM 与资源预算等未关闭项。
