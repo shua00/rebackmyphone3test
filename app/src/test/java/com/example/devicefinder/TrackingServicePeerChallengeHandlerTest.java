@@ -1461,6 +1461,12 @@ public class TrackingServicePeerChallengeHandlerTest {
             ackExecutor.execute(ackBarrier::countDown);
             assertTrue("both real ACK workers must finish before the executor barrier",
                     ackBarrier.await(5L, TimeUnit.SECONDS));
+            java.util.concurrent.ExecutorService fragmentAdvanceExecutor =
+                    (java.util.concurrent.ExecutorService) value(service, "lanChatFragmentSendExecutor");
+            CountDownLatch fragmentAdvanceBarrier = new CountDownLatch(1);
+            fragmentAdvanceExecutor.execute(fragmentAdvanceBarrier::countDown);
+            assertTrue("retired-context Fragment continuation must drain before send-count assertion",
+                    fragmentAdvanceBarrier.await(5L, TimeUnit.SECONDS));
 
             assertEquals("ingress receipt preserves the already-validated Fragment ACK after revoke",
                     "10", store.loadTargetFragmentAckBitmap(fragmentMessageId, peerId));
