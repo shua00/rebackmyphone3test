@@ -104,7 +104,6 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             rescue2.UDP_PORT = int(os.environ["TS_NET_UDP"])
             rescue2._CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "rescue.sqlite3")
             rescue2._DIAG_LOG_PATH = os.path.join(os.environ["TS_NET_TMP"], "rescue.log")
-            rescue2._start_v2_recovery_retry_worker = lambda: None
             rescue2.send_startup_peer_beacon = lambda *a, **k: False
             rescue2.directed_broadcast_addresses = lambda paths: ()
             rescue2.enumerate_ipv4_paths = lambda: ()
@@ -156,6 +155,29 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             rescue2._run_service()
         """
         self._run_child(script, (tcp, udp), signal.SIGTERM, expected_returncode=0)
+
+
+    def test_rescue2_real_log_udp_and_recovery_worker_exit_on_sigint(self):
+        tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
+        script = """
+            import builtins, os, sys, threading
+            sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+            import rescue2
+            rescue2.LOG_PORT = int(os.environ["TS_NET_TCP"])
+            rescue2.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            rescue2._CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "rescue-sigint.sqlite3")
+            rescue2._DIAG_LOG_PATH = os.path.join(os.environ["TS_NET_TMP"], "rescue-sigint.log")
+            rescue2.send_startup_peer_beacon = lambda *a, **k: False
+            rescue2.directed_broadcast_addresses = lambda paths: ()
+            rescue2.enumerate_ipv4_paths = lambda: ()
+            rescue2.get_subnet_broadcast = lambda: None
+            rescue2.is_termux = lambda: False
+            rescue2._restore_chat_history = lambda: []
+            builtins.input = lambda prompt="": threading.Event().wait(30) or "0"
+            rescue2._run_service()
+        """
+        self._run_child(script, (tcp, udp), signal.SIGINT, expected_returncode=0)
+
 
 if __name__ == "__main__":
     unittest.main()
