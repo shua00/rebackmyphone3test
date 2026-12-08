@@ -8,7 +8,7 @@
 - 分支：`test/ts-net-01-p0-ingress-lease-20261205`
 - **历史进程退出接入代码提交：** `2757688ad3d52df55fa912f688c0a8756cbab69d`；对应 Run [47801533284](https://github.com/shua00/rebackmyphone3test/actions/runs/47801533284) attempt 2 success。该 SHA 是前一阶段 process-shutdown 接入证据，不是本报告最新 P0 Harness 代码 SHA。
 - **最新 Python P0 Harness 代码提交：** `07aadce80e2657de1951daeb0d9ff54adaff57b6`；对应 Run [47982911095](https://github.com/shua00/rebackmyphone3test/actions/runs/47982911095)，7 Jobs success、Android Build skipped（路径过滤），Python 652 tests / 1 skipped。
-- **当前隔离分支 HEAD：** `c3c9f546c7cddf1d66b3e5f763190c9cd676f0b9`；这是后续审计文档更新后的分支 HEAD，不是 Harness 代码 CI 的 head SHA。
+- **Harness 审计起点分支 HEAD：** `c3c9f546c7cddf1d66b3e5f763190c9cd676f0b9`；这是本轮文档治理前的分支快照，不是 Harness 代码 CI 的 head SHA。随后仅有文档整理提交，当前分支 HEAD 以 GitHub 实时分支记录为准。
 - **固定生产 Baseline：** `1570d632f6be86a7895ad95b401b49706b90c13e`；仅用于 §14 的固定源码对照，不是当前生产权威分支 HEAD。
 - 生产分支 `feature/lan-p2p-v2-only` 运行时代码只读；本专题修复只在隔离分支进行。
 - 未获单独授权，不修改协议、SQLite schema、依赖和 CI workflow。
