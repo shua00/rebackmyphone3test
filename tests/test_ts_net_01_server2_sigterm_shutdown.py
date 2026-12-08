@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -203,6 +204,141 @@ class Server2ProcessShutdownTests(unittest.TestCase):
                 self.assertTrue(self._can_bind(udp_port, socket.SOCK_DGRAM))
         finally:
             occupied.close()
+
+
+
+    def test_health_and_udp_bind_failures_do_not_prevent_bounded_server_shutdown(self):
+        main_port = self._free_port()
+        health_holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        health_holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        health_holder.bind(("127.0.0.1", 0))
+        health_holder.listen(1)
+        health_port = health_holder.getsockname()[1]
+        udp_holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_holder.bind(("127.0.0.1", 0))
+        udp_port = udp_holder.getsockname()[1]
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="ts-net-server2-secondary-bind-fail-") as tmp:
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_REPO_ROOT": str(root),
+                "TS_NET_MAIN_PORT": str(main_port),
+                "TS_NET_HEALTH_PORT": str(health_port),
+                "TS_NET_UDP_PORT": str(udp_port),
+                "TS_NET_TMP": tmp,
+            })
+            child = textwrap.dedent(
+                """
+                import os, sys
+                sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+                import server2
+                server2.PORT = int(os.environ["TS_NET_MAIN_PORT"])
+                server2.HEALTH_PORT = int(os.environ["TS_NET_HEALTH_PORT"])
+                server2.UDP_LISTEN_PORT = int(os.environ["TS_NET_UDP_PORT"])
+                server2.CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "server2-secondary-bind.sqlite3")
+                server2.send_startup_peer_beacon = lambda *a, **k: 0
+                server2.start_server()
+                """
+            )
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                try:
+                    self.assertTrue(self._wait_for(lambda: self._port_accepts(main_port)),
+                                    "Server2 main listener did not start")
+                    proc.send_signal(signal.SIGTERM)
+                    self.assertEqual(0, proc.wait(timeout=8),
+                                     "Server2 failed to shut down after secondary bind failures")
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    report_line = next(line for line in output.splitlines()
+                                       if line.startswith("server2 shutdown report: "))
+                    report = json.loads(report_line.split(": ", 1)[1])
+                    threads = report["resources"]["threads"]
+                    self.assertTrue(threads["health"]["started"])
+                    self.assertFalse(threads["health"]["alive"])
+                    self.assertTrue(threads["udp"]["started"])
+                    self.assertFalse(threads["udp"]["alive"])
+                    self.assertEqual([], report["resources"]["threads_alive"])
+                    self.assertTrue(self._wait_for(lambda: not self._port_accepts(main_port)))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+        health_holder.close()
+        udp_holder.close()
+
+    def test_sqlite_schema_lock_is_reported_as_live_udp_startup_worker(self):
+        main_port = self._free_port()
+        health_port = self._free_port()
+        udp_port = self._free_port(socket.SOCK_DGRAM)
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="ts-net-server2-sqlite-lock-") as tmp:
+            db_path = str(Path(tmp) / "server2-chat.sqlite3")
+            lock_conn = sqlite3.connect(db_path, timeout=1)
+            lock_conn.execute("CREATE TABLE IF NOT EXISTS lock_probe (id INTEGER)")
+            lock_conn.commit()
+            lock_conn.execute("BEGIN EXCLUSIVE")
+            lock_conn.execute("INSERT INTO lock_probe(id) VALUES(1)")
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_REPO_ROOT": str(root),
+                "TS_NET_MAIN_PORT": str(main_port),
+                "TS_NET_HEALTH_PORT": str(health_port),
+                "TS_NET_UDP_PORT": str(udp_port),
+                "TS_NET_TMP": tmp,
+                "TS_NET_CHAT_DB": db_path,
+            })
+            child = textwrap.dedent(
+                """
+                import os, sys
+                from pathlib import Path
+                sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+                import server2
+                server2.PORT = int(os.environ["TS_NET_MAIN_PORT"])
+                server2.HEALTH_PORT = int(os.environ["TS_NET_HEALTH_PORT"])
+                server2.UDP_LISTEN_PORT = int(os.environ["TS_NET_UDP_PORT"])
+                server2.CHAT_DEDUP_DB = os.environ["TS_NET_CHAT_DB"]
+                server2.send_startup_peer_beacon = lambda *a, **k: 0
+                original = server2.ensure_outbox_retry_schema
+                def tracked_schema(path):
+                    Path("sqlite-schema-entered").touch()
+                    return original(path)
+                server2.ensure_outbox_retry_schema = tracked_schema
+                server2.start_server()
+                """
+            )
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                try:
+                    self.assertTrue(self._wait_for(lambda: self._port_accepts(main_port)),
+                                    "Server2 main listener did not start")
+                    self.assertTrue(self._wait_for(lambda: Path(tmp, "sqlite-schema-entered").exists()),
+                                    "UDP listener did not enter the SQLite schema lock")
+                    proc.send_signal(signal.SIGTERM)
+                    self.assertEqual(0, proc.wait(timeout=8),
+                                     "Server2 did not respect bounded worker join during SQLite lock")
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    report_line = next(line for line in output.splitlines()
+                                       if line.startswith("server2 shutdown report: "))
+                    report = json.loads(report_line.split(": ", 1)[1])
+                    self.assertTrue(report["resources"]["threads"]["udp"]["alive"])
+                    self.assertIn("udp", report["resources"]["threads_alive"])
+                    self.assertTrue(report["timed_out"],
+                                    "shutdown must report a worker still blocked on SQLite")
+                    self.assertTrue(self._wait_for(lambda: not self._port_accepts(main_port)))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    lock_conn.rollback()
+                    lock_conn.close()
 
 
 if __name__ == "__main__":
