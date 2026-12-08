@@ -1017,7 +1017,7 @@ public class TrackingServiceLifecycleTest {
 
             LanDispatchGate gate = (LanDispatchGate) field(service, "lanDispatchGate");
             assertTrue("test must revoke the exact old Lease under its Path Write gate",
-                    gate.withPathWrite(lease.pathVersion.pathIdentity, () -> {
+                    gate.withPathWrites(Collections.singleton(lease.pathVersion.pathIdentity), () -> {
                         assertTrue(lease.resourceOwner.revoke());
                         assertTrue(runtime.remove(lease));
                     }));
