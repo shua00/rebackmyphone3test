@@ -1,9 +1,10 @@
 # TrackingService 核心基座稳定性治理总纲
 
+> 测试仓库副本说明：本文件是生产仓库同名 TrackingService 治理文档的历史参考副本，不是当前治理权威或生产授权来源。当前阶段、优先级与授权以生产仓库 `docs/GOVERNANCE_MASTER.md` 为准；本文历史代码基线和“下一步”描述须按日期理解。  
 > 建立日期：2026-12-01  
 > 适用范围：Android 端 TrackingService 及其协调的基础运行能力；适用于当前功能和未来扩展  
 > 文档性质：专题治理总纲、长期架构约束与分阶段路线  
-> 当前状态：治理总纲持续维护；TS-RES-01/02 已按各自授权完成指定生产修复；TS-DB-01～04 静态审计完成、TS-DB-06 隔离 CI 通过、TS-DB-05 增长风险确认；TS-DB-07 只读策略设计进行中，未授权生产清理代码  
+> 历史状态快照（2026-12-02）：TS-RES/TS-DB 状态按当时隔离验证记录理解，不代表当前生产授权或 Stage 0 状态；实时状态以生产治理总控为准。  
 > 当前代码基线：分支 `feature/lan-p2p-v2-only`，HEAD `684d65c66b02847b0368051bcda628becfb89419`  
 > 当前目标文件：`app/src/main/java/com/example/devicefinder/TrackingService.java`，Blob SHA `8be30a62c67033284ff141fd04ce508866f11101`，11,161 行（按换行分割计数）
 
