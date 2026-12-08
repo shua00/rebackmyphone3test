@@ -946,7 +946,7 @@ public class TrackingServiceLifecycleTest {
             String senderId = "fragment-revoke-peer";
             final String messageId = "fragment-revoke-" + System.nanoTime();
             long createdAtMs = System.currentTimeMillis();
-            String body = new String(new char[601]).replace('\\0', 'b');
+            String body = new String(new char[2701]).replace('\0', 'b');
             List<LanP2pFragments.Fragment> fragments = LanP2pFragments.split(body);
             assertTrue(fragments.size() > 1);
             assertTrue(store.enqueueWithRecipientSnapshot(messageId, localPeerId, body,
@@ -963,7 +963,7 @@ public class TrackingServiceLifecycleTest {
                     "chat.fragment.ack", senderId, "android", "android-main");
             ack.put("target_peer_id", localPeerId);
             ack.put("message_id", messageId);
-            ack.put("fragment_index", 0);
+            ack.put("fragment_index", 7);
             ack.put("status", "received");
             byte[] payload = LanP2pProtocol.encode(ack, secret);
             final DatagramPacket ackPacket = new DatagramPacket(payload, payload.length,
@@ -982,8 +982,9 @@ public class TrackingServiceLifecycleTest {
                                 Thread.sleep(10L);
                             }
                             assertNotNull("authenticated Fragment ACK bitmap must persist", bitmap);
-                            assertTrue("first Fragment ACK bit must be durable",
-                                    bitmap.length() > 1 && bitmap.charAt(0) == '1');
+                            assertTrue("eighth Fragment ACK bit must be durable",
+                                    bitmap.length() > 8 && bitmap.charAt(7) == '1'
+                                            && bitmap.substring(0, 7).matches("0{7}"));
 
                             // Wait until the production continuation has completed Store reads
                             // and is blocked at the final sender's Path read gate.
