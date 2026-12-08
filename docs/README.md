@@ -37,13 +37,13 @@
 
 | 文档 | 作用与边界 |
 |---|---|
-| [TRACKING_SERVICE_STABILITY_GOVERNANCE.md](TRACKING_SERVICE_STABILITY_GOVERNANCE.md) | TrackingService 长期核心基座稳定性治理总纲：目标、不变量、阶段路线、未来功能扩展原则，以及与 LAN P2P 并行推进的边界。 |
+| [TRACKING_SERVICE_STABILITY_GOVERNANCE.md](TRACKING_SERVICE_STABILITY_GOVERNANCE.md) | 生产同名 TrackingService 治理总纲的历史参考副本；阶段表、P0状态和历史 HEAD 均按日期理解，当前阶段与授权以生产 GOVERNANCE_MASTER 为准。 |
 | [TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md](TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md) | TS-NET-01 Python 三服务隔离进程退出与 Listener/Ingress P0 审计；P0-1～P0-5 Harness 仍以 SHA 07aadce / Run 47982911095 为证据；P4-15 shutdown 服务级候选 SHA 0cc3a89 / Run 48027387023（7 Jobs success、Android Build skipped、Python 659 tests / 1 skipped），覆盖双 SIGTERM、活动 HTTP、真实 Recovery Worker、Server2 bind/SQLite lock 与 Dispatcher Socket 关闭；Listener rebind 与 Armbian systemd 仍未验收，不代表生产修复或 Stage 0 Exit。 |
 | [TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md](TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md) | TrackingService 单文件历史审计快照；生产源文件 Blob 经 2026-12-08 复核仍与历史基线一致，但本测试仓库副本不包含后续全部专题更新。当前生产风险以生产仓库台账为准。 |
 | [TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md) | 2026-12-01/02 的 TrackingService 历史专题进度记录；部分候选状态已由后续隔离验证更新。当前生产状态以生产治理总控为准，隔离 Run/SHA 以本仓库 TEST_EVIDENCE_REGISTER 为准。 |
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
 | [TS_DB_06_STORAGE_PRESSURE_VALIDATION.md](TS_DB_06_STORAGE_PRESSURE_VALIDATION.md) | TS-DB-06 Android LanChatStore 长期运行/存储压力验证记录：Robolectric 规模指标与隔离 CI；不覆盖 Python DB，也不代表真机验收或生产清理策略已实施。 |
-| [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md) | 历史保留策略审计记录；Python Outbox 200 条/8 MiB/7 天 TTL 子候选已在隔离分支通过 Run 46855931048（8/8 Jobs），等待独立审查且未同步生产；Inbox 墓碑、Peer 身份和 SQLite 空间策略仍未定稿。 |
+| [TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md) | 早期跨端历史保留策略讨论与 Python Outbox 隔离候选记录；生产同名文档是 DB-07 当前范围/状态权威版本，本测试副本不覆盖生产范围，也不授予生产清理实现授权。 |
 
 ## 2. 项目级架构与跨模块规范
 
