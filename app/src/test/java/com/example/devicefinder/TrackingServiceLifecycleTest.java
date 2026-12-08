@@ -1058,6 +1058,98 @@ public class TrackingServiceLifecycleTest {
     }
 
     @Test
+    public void primaryBindFailureLeavesSecondaryHealthyButOutboxDoesNotPromoteIt()
+            throws Exception {
+        final Inet4Address primaryAddress =
+                (Inet4Address) InetAddress.getByName("127.0.0.1");
+        final Inet4Address secondaryAddress =
+                (Inet4Address) InetAddress.getByName("127.0.0.2");
+        DatagramSocket primaryPortBlocker = new DatagramSocket(8888, primaryAddress);
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        try {
+            TrackingService service = controller.get();
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+
+            LanNetworkPath primaryPath = LanNetworkPath.localInterfaceCandidate(
+                    "test-primary-bind-failure", primaryAddress, 32, primaryAddress);
+            LanNetworkPath secondaryPath = LanNetworkPath.localInterfaceCandidate(
+                    "test-secondary-survives-primary-bind-failure",
+                    secondaryAddress, 32, secondaryAddress);
+            LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
+            lifecycle.reconcileCompletePlan(Arrays.asList(primaryPath, secondaryPath));
+            LanPathVersion primaryVersion = lifecycle.versionFor(primaryPath.identity());
+            LanPathVersion secondaryVersion = lifecycle.versionFor(secondaryPath.identity());
+            assertNotNull(primaryVersion);
+            assertNotNull(secondaryVersion);
+
+            Constructor<LanChatListenerPathPlan> planConstructor =
+                    LanChatListenerPathPlan.class.getDeclaredConstructor(LanNetworkPath.class, List.class);
+            planConstructor.setAccessible(true);
+            LanChatListenerPathPlan plan = planConstructor.newInstance(
+                    primaryPath, Collections.singletonList(secondaryPath));
+            setField(service, "lanChatListenerPathPlan", plan);
+
+            Method startPrimary = TrackingService.class.getDeclaredMethod("startRescueListener");
+            startPrimary.setAccessible(true);
+            startPrimary.invoke(service);
+
+            LanChatListenerRuntime runtime =
+                    (LanChatListenerRuntime) field(service, "lanChatListenerRuntime");
+            String secondaryFingerprint = secondaryPath.diagnosticFingerprint();
+            LanChatListenerRuntime.Lease secondaryLease = null;
+            long secondaryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+            while (System.nanoTime() < secondaryDeadline) {
+                secondaryLease = runtime.get(secondaryFingerprint);
+                if (secondaryLease != null && secondaryLease.isCurrentAndUsable()) break;
+                Thread.sleep(10L);
+            }
+            assertNotNull("secondary Listener must remain available after primary bind failure",
+                    secondaryLease);
+            assertTrue("secondary Listener Lease must remain current",
+                    secondaryLease.isCurrentAndUsable());
+            assertNull("failed primary bind must not publish rescueSocketRef",
+                    field(service, "rescueSocketRef"));
+            assertNull("failed primary bind must retire its primary Listener Instance",
+                    field(service, "activeLanChatListenerInstance"));
+
+            Method hasUsablePath = TrackingService.class.getDeclaredMethod("hasUsableWifiLanPath");
+            hasUsablePath.setAccessible(true);
+            assertFalse("secondary-only readiness must not satisfy the primary send gate",
+                    (Boolean) hasUsablePath.invoke(service));
+
+            LanChatStore store = (LanChatStore) field(service, "lanChatStore");
+            assertNotNull(store);
+            Method getPeerId = TrackingService.class.getDeclaredMethod("getUniqueDeviceId");
+            getPeerId.setAccessible(true);
+            String localPeerId = (String) getPeerId.invoke(service);
+            String messageId = "primary-bind-failure-" + System.nanoTime();
+            assertTrue(store.enqueueWithRecipientSnapshot(messageId, localPeerId,
+                    "secondary-only-outbox-message", System.currentTimeMillis(),
+                    Collections.emptyMap()));
+            assertEquals("new Outbox message starts with zero charged attempts",
+                    0, store.getOutboxRetryAttemptCount(messageId));
+
+            Method transmit = TrackingService.class.getDeclaredMethod(
+                    "transmitLocalUdpMessage", String.class, String.class);
+            transmit.setAccessible(true);
+            transmit.invoke(service, "secondary-only-outbox-message", messageId);
+            assertEquals("Outbox must remain durable without charging an attempt when primary is absent",
+                    0, store.getOutboxRetryAttemptCount(messageId));
+            assertTrue("no message-scoped recipient may be invented without a message ACK",
+                    store.loadTargets(messageId).isEmpty());
+        } finally {
+            controller.destroy();
+            primaryPortBlocker.close();
+        }
+    }
+
+
+    @Test
     public void recreatedServiceGetsFreshInstanceIdentityAndLiveLifecycleState() throws Exception {
         ServiceController<TrackingService> firstController =
                 Robolectric.buildService(TrackingService.class).create();
