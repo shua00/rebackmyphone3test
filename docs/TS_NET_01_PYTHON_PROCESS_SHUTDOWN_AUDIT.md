@@ -271,3 +271,34 @@ Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`；本节不构成 TS-NET-01 Exit
 - Fragment ACK bitmap 已持久化、最终 Chat ACK 受 ingress/Service Epoch gate 约束的既有 Destroy 测试仍是独立证据；不得把 Fragment ACK、最终 Chat ACK 与 UDP Fragment 发送授权混为一谈。
 
 Stage 0 仍为 IN_PROGRESS / DRAFT / NOT EXIT；本节不构成 TS-NET-01 Exit。旧 §10.2 关于“没有 continuation Store 读取注入点”的判断由本节新构造 supersede：本轮没有覆写 final Store，而是利用 Path Write gate 将 continuation 确定性阻塞在最终 sender gate。
+
+
+## 13. ACK Receipt 的消息级持久化权限与 UDP 发送权限分离（2026-12-08）
+
+### 13.1 源码约束
+
+- AckIngressReceipt.matches() 同时绑定 messageId、peerId、ackType、fragmentIndex、精确 Socket、Path Fingerprint、Listener Generation、Resource Lease ID、source endpoint 和 RouteBinding。
+- Receipt 仅在真实 UNICAST ingress、当前 DispatchContext 与当前 RouteBinding 匹配时捕获；捕获与 Owner/Lease revoke 由 Path Dispatch Gate 串行化。
+- Fragment ACK / final chat.ack worker 在 Receipt 匹配时可完成已经接受的消息级持久化，但 Receipt 本身不更新 peer-wide reusable route，不为旧 Listener 恢复发送权限。
+- Fragment window continuation 仍要求原 ingress Context 当前；最终 UDP Fragment send 还必须经过 LanChatPathDatagramSender / LanDispatchGate。最终 Chat ACK 的回包同样不能仅凭 Receipt 绕过当前 Service/Path 发送门控。
+
+### 13.2 既有动态集成测试
+
+- 测试：TrackingServicePeerChallengeHandlerTest.authenticatedAcksQueuedBeforeSamePathRebindPersistWithoutOldSocketAuthority。
+- 使用真实 TrackingService、真实 handleSecondaryLanRealtimePacket()、真实 HMAC Fragment ACK 与 chat.ack、真实 ACK executor、SQLite Store、旧 CountingDatagramSocket、Owner/Lease 和同 Path Generation 的替代 Listener。
+- 两类 ACK 入队后先阻塞 ACK executor；随后撤销旧 Owner、移除旧 Lease，再注册同路径替代 Listener 并发布新 RouteBinding。释放 executor 后，Fragment ACK bitmap 从 00 持久化为 10，final chat.ack target 变为 acked；replacement Context 仍 current，但旧 Socket sendCalls=0。
+- 测试另有 replacement Context 正向控制：通过仍有效的新 Listener Context 处理两类 ACK，证明结果不是因为所有 ACK 一律被拒绝。
+- 该测试证明 Receipt 可完成已经接受的 ACK 持久化，但不能把旧 Listener 的 Lease/Socket 变成发送授权。
+
+### 13.3 Destroy 场景的最终 ACK 独立证据
+
+- TrackingServiceLifecycleTest.destroyDrainsAcceptedAuthenticatedFragmentBeforeClosingStoreAndSuppressesFinalAck：已接受的 Fragment/Inbox 持久化在 Destroy drain 中完成，必要的 Fragment ACK 在权限仍有效时发送；Service Epoch 与 ingress Lease 撤销后最终 chat.ack 被抑制。
+- 该测试与 same-path rebind ACK queue 测试分别覆盖 Service Destroy 与同 Generation Listener replacement，不可互相替代。
+- 上述 ACK Receipt、Fragment continuation final-send gate 与 Destroy 测试均包含在隔离分支最终 SHA 0fc925052d9453de9e2514ef855e3412878734e2 的 Run [47955769174](https://github.com/shua00/rebackmyphone3test/actions/runs/47955769174) 中；8/8 Jobs success，Android testDebugUnitTest、Debug/Release APK 成功。
+
+### 13.4 结论与边界
+
+- Fragment ACK 与 final chat.ack 的持久化语义彼此区分；Receipt 按 ACK 类型和 Fragment 索引绑定，不跨消息/类型复用。
+- 已接受的 Receipt 可让消息级 ACK 持久化在 revoke 后完成；这不等于旧 Socket 仍有 Fragment、final ACK 或其他 UDP send 权限。
+- 结合 §12 的 final sender gate 实际 UDP 零发送、同路径 Socket replacement 与跨 Generation replacement 测试，相关隔离动态子项可标记 ISOLATED_VERIFIED。
+- 生产运行时代码未修改；真实 Android framework/OEM、物理 LAN、STA/AP/VPN 多网络矩阵仍待验证。TS-NET-01 与 Stage 0 均未 Exit。
