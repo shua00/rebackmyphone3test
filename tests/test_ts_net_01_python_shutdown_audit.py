@@ -3,11 +3,12 @@
 These tests verify the fixed admission linearization and truthful bounded-drain
 report. Passing means the dispatcher now reports the actual shutdown outcome.
 """
+import socket
 import threading
 import time
 import unittest
 
-from lan_p2p_core import BoundedPacketDispatcher
+from lan_p2p_core import BoundedPacketDispatcher, ProcessShutdownCoordinator
 
 
 class PythonDispatcherShutdownAuditTests(unittest.TestCase):
@@ -94,6 +95,51 @@ class PythonDispatcherShutdownAuditTests(unittest.TestCase):
         self.assertEqual(["blocked", "queued"], handled)
         self.assertEqual(2, final_report["completed"])
         self.assertFalse(final_report["timed_out"])
+
+
+
+    def test_dispatcher_drain_timeout_still_revokes_and_closes_real_udp_socket(self):
+        started = threading.Event()
+        release = threading.Event()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        socket_closed = threading.Event()
+        sends_revoked = threading.Event()
+
+        def handler(envelope, packet_socket, addr):
+            started.set()
+            release.wait(3)
+
+        dispatcher = BoundedPacketDispatcher(
+            handler, "shutdown-timeout-real-socket",
+            ack_capacity=1, peer_capacity=1, message_capacity=1)
+        self.assertTrue(dispatcher.submit(
+            {"type": "chat.message", "id": "blocked"}, sock, ("127.0.0.1", 9)))
+        self.assertTrue(started.wait(2))
+
+        def close_socket():
+            sock.close()
+            socket_closed.set()
+
+        coordinator = ProcessShutdownCoordinator(
+            dispatcher,
+            revoke_sends=sends_revoked.set,
+            close_resources=close_socket,
+        )
+        report = coordinator.shutdown(timeout_seconds=0.05)
+        self.assertTrue(report["timed_out"])
+        self.assertEqual(1, report["dispatcher"]["in_flight"])
+        self.assertGreater(report["dispatcher"]["workers_alive"], 0)
+        self.assertTrue(sends_revoked.is_set())
+        self.assertTrue(socket_closed.is_set())
+        self.assertEqual(-1, sock.fileno())
+
+        release.set()
+        for worker in dispatcher._workers:
+            worker.join(1)
+        self.assertFalse(any(worker.is_alive() for worker in dispatcher._workers))
+        self.assertTrue(report["timed_out"],
+                        "the published shutdown report must preserve its timeout outcome")
 
 
 if __name__ == "__main__":
