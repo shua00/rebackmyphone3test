@@ -302,3 +302,51 @@ Stage 0 仍为 IN_PROGRESS / DRAFT / NOT EXIT；本节不构成 TS-NET-01 Exit�
 - 已接受的 Receipt 可让消息级 ACK 持久化在 revoke 后完成；这不等于旧 Socket 仍有 Fragment、final ACK 或其他 UDP send 权限。
 - 结合 §12 的 final sender gate 实际 UDP 零发送、同路径 Socket replacement 与跨 Generation replacement 测试，相关隔离动态子项可标记 ISOLATED_VERIFIED。
 - 生产运行时代码未修改；真实 Android framework/OEM、物理 LAN、STA/AP/VPN 多网络矩阵仍待验证。TS-NET-01 与 Stage 0 均未 Exit。
+
+
+## 14. Production Baseline / Candidate 双实现服务级 P0 Harness（2026-12-08）
+
+### 14.1 精确源码身份
+
+- 生产仓库：`shua00/rebackmyphone3`，分支：`feature/lan-p2p-v2-only`。
+- 本轮固定生产 Baseline commit：`1570d632f6be86a7895ad95b401b49706b90c13e`。
+- 本轮隔离 Candidate 分支：`test/ts-net-01-p0-ingress-lease-20261205`，完成本批后的 HEAD：`8af86db56ac27da34b5361d8477bbb736c1de03b`。
+- Baseline 快照：`tests/fixtures/ts_net_01_python_baseline.json`。快照含源码文本及原始 Git Blob SHA，测试运行前按 Git blob SHA-1 规则校验，避免只信任分支名或文件名。
+- 固定的生产源码 Blob：
+  - `chat.py`：`a52f3fec6ee8e3d13955513bd99b5cc168c4c87c`
+  - `rescue2.py`：`80817b4dfb5b5e39d197c0d627440f62950abaab`
+  - `server2.py`：`72b4709d5a78583af022e0e034a161dc44978d91`
+  - `lan_p2p_core.py`：`4a88d97316b09e64662001592de1b902d457549c`
+  - `lan_p2p_network_paths.py`：`53dd385d5e6a3c17136449c6e2bbbbf3402b72ea`
+- 特别说明：`lan_p2p_core.py` 的生产 Blob 与隔离 Candidate 不同（Candidate：`1428a74472e6c152539a2e1c3f3d0e6cf322f373`），因此 Baseline 必须同时固定该传递依赖，不能只替换三个入口脚本。
+- Candidate 三个入口文件 Blob：`chat.py 7b7cea6f4d3eccfc671a789da2b1c2f2c72c9d42`、`rescue2.py 4cda44e7b0163402022981acfe1a709081ccba80`、`server2.py 91e8dc754a5449659dea95384025d22c17495e11`。Candidate 仅用于对照，不覆盖 Baseline。
+
+### 14.2 Harness 运行方式
+
+- 新增 `PythonProductionBaselineHarnessTests.test_p0_characterization_against_exact_production_baseline`。
+- 该测试将固定快照解包到独立临时目录，逐文件验证 Git Blob SHA，再通过 `TS_NET_SOURCE_ROOT` 让同一套 `PythonRealServiceP0IngressLeaseAuditTests` 对生产 Baseline 源码运行。
+- Candidate 则由同一测试类在隔离仓库正常执行。两边共享测试场景，不共享被测源码。
+- 子进程使用真实 UDP Socket、真实 bind/recvfrom/sendto、真实 SQLite 临时数据库和 loopback receiver；测试只注入确定性故障与屏障，不 mock bind 成功。
+- Baseline 快照包含 5 个文件，JSON fixture 当前约 593 KB。该方式的缺点是快照较大且需要人工维护 pinned commit；优点是不依赖 CI 从可变分支拉取源码，也不需要修改 workflow 或增加依赖。
+
+### 14.3 本轮新增及复用的服务级证据
+
+| 场景 | Baseline 生产源码 | Candidate | 结论与边界 |
+|---|---|---|---|
+| P0-1 / P0-1b endpoint 回退 | 三服务真实 UDP/SQLite 复现 | 同场景执行 | 旧 Message lane 可覆盖新 HELLO endpoint；P0-1b 进一步证明可把 nonce-verified active endpoint 覆盖回旧地址并降级 suspect |
+| P0-1c 旧 challenge | 三服务真实 Listener 重绑复现 | 同场景执行 | 旧 Listener challenge nonce 可在新 Listener 上被接受；缺少发起挑战时的 Listener Generation 绑定 |
+| P0-2 Server2 health | 真实 recvfrom 故障与 HTTP health 查询 | 同场景执行 | Listener 已进入接收故障退避时，health 仍返回 HTTP 200、ready=true、udp_status=listening；这是 Server2 单项，不外推到 chat/Rescue2 |
+| P0-3 退避期间发送 | 三服务 v2 + Server2 legacy，真实 loopback receiver | 同场景执行 | Listener 退避期间全局旧 Socket 仍可被发送入口取得，真实 receiver 收到消息 |
+| P0-4 旧 Dispatcher | 三服务真实 Listener 重绑与 SQLite | 同场景执行 | 旧 Message lane 任务可在新 Listener bind 后继续完成 durable claim，并尝试经已关闭的旧 Socket 发送 ACK；未证明 ACK 成功送达 |
+| P0-5 启动发布窗口 | 三服务真实 bind；在 Socket 全局发布后、Recovery Worker 启动完成前设置屏障 | 同场景执行 | Recovery Worker 启动完成前，`UDP_LISTENER_SOCKET` 已发布；此时 Rescue2 `UDP_OK=false`、Server2 `UDP_LISTENING=false`，但发送入口仍能用该 Socket 发出真实 UDP chat.message。chat.py 没有同等 readiness flag |
+
+P0-5 的准确解释：它证明了“Socket 已 bind 并全局发布”与“Listener 完整 ready”是两个不同状态，当前发送入口以 Socket 引用为主要可用性依据，不以 Rescue2/Server2 readiness 标志授权。由于 Socket 已成功 bind，UDP sendto 本身可以工作；这不自动证明该行为必然是错误。需要在框架设计中明确 outbound-send readiness 与 inbound-listener readiness 是否应分离。该测试的屏障位于 Recovery Worker 启动调用内部、异常抛出之前；它**没有**证明启动失败异常发生后、进入 backoff 的整个区间内仍保持旧 Socket 发布。P0-3 单独覆盖了正常 Listener 启动后 recvfrom 失败的 backoff 窗口。
+
+### 14.4 CI 与最终状态
+
+- 最终隔离提交：`8af86db56ac27da34b5361d8477bbb736c1de03b`。
+- CI Run [47982257479](https://github.com/shua00/rebackmyphone3test/actions/runs/47982257479)：8 个 Jobs 中 7 个 success，Android Build 因路径过滤 skipped；Python 652 tests / 1 skipped。
+- Python 日志确认：Baseline 包装测试通过；P0-2 health 测试未跳过并通过；P0-3、P0-5 通过；P0-5 的 Baseline 子套件也由包装测试执行。
+- 本批只修改隔离测试仓库的 fixture 和测试代码；生产运行时代码、生产测试、协议、SQLite schema、依赖和 CI workflow 均未修改。
+- 证据等级：P0-1/1b/1c/2/3/4/5 均为固定生产源码快照下的 loopback/SQLite 服务级证据，同时在 Candidate 上复跑；不是物理 LAN、Armbian systemd、手机 OEM 或真实网络接口现场验收。
+- Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`；TS-NET-01 整体仍 OPEN。该 Harness 子批完成不代表 Stage 0 通过，也不授权生产代码同步。
