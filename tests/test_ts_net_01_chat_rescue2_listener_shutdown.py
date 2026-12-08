@@ -415,5 +415,84 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
 
 
 
+    def test_rescue2_sigterm_waits_for_active_log_http_handler(self):
+        tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
+        script = """
+            import builtins, os, sys, time, threading
+            from pathlib import Path
+            sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+            import rescue2
+            rescue2.LOG_PORT = int(os.environ["TS_NET_TCP"])
+            rescue2.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            rescue2._CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "rescue-active-http.sqlite3")
+            rescue2._DIAG_LOG_PATH = os.path.join(os.environ["TS_NET_TMP"], "rescue-active-http.log")
+            rescue2._start_v2_recovery_retry_worker = lambda: None
+            rescue2.send_startup_peer_beacon = lambda *a, **k: False
+            rescue2.directed_broadcast_addresses = lambda paths: ()
+            rescue2.enumerate_ipv4_paths = lambda: ()
+            rescue2.get_subnet_broadcast = lambda: None
+            rescue2.is_termux = lambda: False
+            rescue2._restore_chat_history = lambda: []
+            builtins.input = lambda prompt="": threading.Event().wait(30) or "0"
+
+            def held_get(self):
+                Path("handler-started").touch()
+                deadline = time.monotonic() + 8.0
+                while not Path("release-handler").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+                Path("handler-finished").touch()
+            rescue2.LogReceiver.do_GET = held_get
+            rescue2._run_service()
+        """
+        with tempfile.TemporaryDirectory(prefix="ts-net-rescue-active-http-") as tmp:
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_REPO_ROOT": str(ROOT),
+                "TS_NET_TMP": tmp,
+                "TS_NET_TCP": str(tcp),
+                "TS_NET_UDP": str(udp),
+            })
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", textwrap.dedent(script)],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                client = None
+                try:
+                    self.assertTrue(self._wait(lambda: not self._can_bind(tcp, socket.SOCK_STREAM)),
+                                    "Rescue2 HTTP listener did not bind")
+                    self.assertTrue(self._wait(lambda: not self._can_bind(udp, socket.SOCK_DGRAM)),
+                                    "Rescue2 UDP listener did not bind")
+                    client = socket.create_connection(("127.0.0.1", tcp), timeout=3)
+                    client.sendall(bytes.fromhex("474554202f68656c6420485454502f312e300d0a0d0a"))
+                    self.assertTrue(self._wait(lambda: Path(tmp, "handler-started").exists()),
+                                    "Rescue2 active HTTP handler did not start")
+                    proc.send_signal(signal.SIGTERM)
+                    time.sleep(0.2)
+                    self.assertIsNone(proc.poll(),
+                                      "Rescue2 exited while its active daemon HTTP handler was unfinished")
+                    Path(tmp, "release-handler").touch()
+                    self.assertEqual(0, proc.wait(timeout=8),
+                                     "Rescue2 did not exit after active HTTP handler completed")
+                    self.assertTrue(Path(tmp, "handler-finished").exists(),
+                                    "Rescue2 active HTTP handler did not finish")
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    self.assertIn("rescue2 shutdown report: ", output)
+                    self.assertTrue(self._wait(lambda: self._port_refuses_connections(tcp)))
+                    self.assertTrue(self._wait(lambda: self._can_bind(udp, socket.SOCK_DGRAM)))
+                finally:
+                    if client is not None:
+                        client.close()
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+
+
 if __name__ == "__main__":
     unittest.main()
