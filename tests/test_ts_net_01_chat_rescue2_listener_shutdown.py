@@ -205,8 +205,9 @@ if __name__ == "__main__":
             dispatcher = rescue2._V2_PACKET_DISPATCHER
             original_request = rescue2.ProcessShutdownCoordinator.request_shutdown
             def tracked_request(self, reason="requested"):
-                with open("shutdown-requests.log", "a", encoding="utf-8") as handle:
-                    handle.write(str(reason) + "\\n")
+                if str(reason).startswith("signal:"):
+                    with open("shutdown-requests.log", "a", encoding="utf-8") as handle:
+                        handle.write(str(reason) + "\\n")
                 return original_request(self, reason)
             rescue2.ProcessShutdownCoordinator.request_shutdown = tracked_request
             original_drain = dispatcher.drain
