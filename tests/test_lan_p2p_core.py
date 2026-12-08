@@ -8674,6 +8674,10 @@ else:
     m.UDP_PORT = int(port)
 m._start_v2_recovery_retry_worker = lambda: None
 m.send_startup_peer_beacon = lambda *a, **k: 0
+if mode == "publish-failure":
+    def fail_recovery_worker_start():
+        raise OSError("injected recovery worker startup failure after Socket publication")
+    m._start_v2_recovery_retry_worker = fail_recovery_worker_start
 
 created = []
 class WrappedSocket:
@@ -8722,7 +8726,7 @@ m.socket = type("SocketNamespace", (), {
 })
 
 def controlled_sleep(seconds):
-    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
+    if mode in ("send", "publish-failure", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
         with open(marker, "w") as f:
             json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
                        "old_fd": created[0].fileno(),
@@ -8735,7 +8739,7 @@ def controlled_sleep(seconds):
             raise RuntimeError("backoff barrier was not released")
         return
     rt.sleep(min(float(seconds), 0.01))
-if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation"):
+if mode in ("send", "publish-failure", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation"):
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
@@ -8860,7 +8864,7 @@ if kind == "rescue2" and mode == "generation":
         return accepted
     dispatcher.submit = observed_submit
 
-if mode == "send":
+if mode in ("send", "publish-failure"):
     m.record_peer(db_path, scope, "receiver-peer", "python", "receiver",
                   "127.0.0.1", 8888, "active")
 if mode == "health":
@@ -8881,7 +8885,7 @@ while True:
             with open(rebound, "w") as f:
                 json.dump({"old_closed": created[0].closed,
                            "new_published": m.UDP_LISTENER_SOCKET is created[-1]}, f)
-    if mode == "send" and os.path.exists(request) and not os.path.exists(result):
+    if mode in ("send", "publish-failure") and os.path.exists(request) and not os.path.exists(result):
         try:
             if kind == "chat.py":
                 value = m.send_chat_v2("p0 old socket probe", "audit", "p0-chat-send")
@@ -9082,6 +9086,72 @@ while True:rt.sleep(1)
                 finally:
                     receiver.close()
                     if proc.poll() is None:proc.terminate()
+                    proc.communicate(timeout=5)
+
+    def test_p0_5_startup_failure_keeps_published_socket_sendable_during_backoff(self):
+        import shutil, socket, json
+        from lan_p2p_core import decode_packet
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
+        child_code = self._listener_child_code()
+        cases = (("chat.py", "chat.py"), ("rescue2.py", "rescue2"),
+                 ("server2.py", "server2"))
+        for filename, kind in cases:
+            with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
+                service = os.path.join(td, filename)
+                shutil.copyfile(repo_root / filename, service)
+                receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    receiver.bind(("127.0.0.1", 8888))
+                except OSError:
+                    receiver.close()
+                    self.skipTest("UDP 8888 occupied; environment conflict")
+                receiver.settimeout(8)
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+                db = os.path.join(td, "service.sqlite3")
+                marker, release, rebound, request, result = (
+                    os.path.join(td, name) for name in
+                    ("startup-backoff", "release", "rebound", "request", "result")
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child_code, service, kind, str(port), db,
+                     "publish-failure", marker, release, os.path.join(td, "trigger"),
+                     rebound, request, result],
+                    cwd=td, env=self._env(repo_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                )
+                try:
+                    self._wait_file(marker, proc)
+                    with open(marker, encoding="utf-8") as stream:
+                        state = json.load(stream)
+                    self.assertTrue(state["published"],
+                                    "Socket was not globally published during startup failure")
+                    if kind == "rescue2":
+                        self.assertFalse(state["flag"],
+                                         "Rescue2 must still report UDP_OK=false")
+                    elif kind == "server2":
+                        self.assertFalse(state["flag"],
+                                         "Server2 must still report UDP_LISTENING=false")
+
+                    open(request, "w").close()
+                    self._wait_file(result, proc)
+                    with open(result, encoding="utf-8") as stream:
+                        sent = json.load(stream)
+                    self.assertNotIn("error", sent)
+                    self.assertTrue(sent["old_socket"])
+                    self.assertTrue(sent["value"])
+                    raw, _ = receiver.recvfrom(1200)
+                    packet = decode_packet(raw, "p0-audit-secret")
+                    self.assertEqual("chat.message", packet["type"])
+                    self.assertEqual("p0 old socket probe", packet["body"])
+                    self.assertEqual(0, sent["sendto_calls"])
+                    open(release, "w").close()
+                finally:
+                    receiver.close()
+                    if proc.poll() is None:
+                        proc.terminate()
                     proc.communicate(timeout=5)
 
     def test_p0_4_old_dispatcher_tasks_finish_persistence_after_listener_rebind(self):
