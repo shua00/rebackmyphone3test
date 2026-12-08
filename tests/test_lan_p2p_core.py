@@ -9106,10 +9106,9 @@ while True:rt.sleep(1)
                     receiver.close()
                     self.skipTest("UDP 8888 occupied; environment conflict")
                 receiver.settimeout(8)
-                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                probe.bind(("127.0.0.1", 0))
-                port = probe.getsockname()[1]
-                probe.close()
+                # Port 0 lets the kernel allocate the listener port atomically;
+                # avoid a free-port probe/rebind race under parallel CI load.
+                port = 0
                 db = os.path.join(td, "service.sqlite3")
                 marker, release, rebound, request, result = (
                     os.path.join(td, name) for name in
