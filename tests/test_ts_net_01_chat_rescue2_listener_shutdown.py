@@ -41,6 +41,13 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
             except OSError:
                 return False
 
+    def _port_refuses_connections(self, port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+                return False
+        except OSError:
+            return True
+
     def _run_child(self, script, ports, signal_number=None, expected_returncode=0):
         with tempfile.TemporaryDirectory(prefix="ts-net-listener-stop-") as tmp:
             env = os.environ.copy()
@@ -334,7 +341,8 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     import json
                     report = json.loads(report_line.split(": ", 1)[1])
                     self.assertFalse(report["threads"]["recovery_worker"]["alive_after_join"])
-                    self.assertTrue(self._wait(lambda: self._can_bind(tcp, socket.SOCK_STREAM)))
+                    self.assertTrue(self._wait(lambda: self._port_refuses_connections(tcp)),
+                                    "chat HTTP listener still accepts connections")
                     self.assertTrue(self._wait(lambda: self._can_bind(udp, socket.SOCK_DGRAM)))
                 finally:
                     if client is not None:
