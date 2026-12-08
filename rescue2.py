@@ -2616,6 +2616,12 @@ def _run_service():
     finally:
         report = coordinator.shutdown(timeout_seconds=7.5)
         report["threads"] = thread_report
+        live_threads = [name for name, state in thread_report.items()
+                        if state.get("alive_after_join")]
+        if live_threads:
+            report["timed_out"] = True
+            report["errors"] = tuple(report.get("errors", ())) + (
+                "threads:still_alive:" + ",".join(sorted(live_threads)),)
         print("rescue2 shutdown report: " + _json.dumps(report, sort_keys=True))
         signal.signal(signal.SIGTERM, previous_sigterm_handler)
         _PROCESS_SHUTDOWN_COORDINATOR = None
