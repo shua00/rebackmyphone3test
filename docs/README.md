@@ -16,7 +16,7 @@
 | 顺序 | 文档 | 作用 | 何时阅读 |
 |---:|---|---|---|
 | 1 | [LAN_P2P_V2_IMPLEMENTATION_PROGRESS.md](LAN_P2P_V2_IMPLEMENTATION_PROGRESS.md) | 本测试分支所记录的 LAN P2P V2 技术进展、候选验证与 CI 证据；不作为生产当前状态权威来源 | 接续本测试分支的专题验证时阅读；生产状态先查生产治理总控 |
-| 2 | [LAN_P2P_TODO.md](LAN_P2P_TODO.md) | 后续任务、优先级、遗留问题与验收门槛 | 安排下一批开发任务 |
+| 2 | [LAN_P2P_TODO.md](LAN_P2P_TODO.md) | 测试仓库中的长期技术/验收 backlog 副本，不是生产当前执行顺序或授权；生产优先级以治理总控为准 | 规划隔离候选任务时参考，执行前核对生产治理门槛 |
 | 3 | [LAN_P2P_ACCEPTANCE_MATRIX.md](LAN_P2P_ACCEPTANCE_MATRIX.md) | 完整验收标准矩阵，约束最终验收不能遗漏或降级 | 修改功能、回归和验收前 |
 | 4 | [LAN_P2P_RELIABLE_DELIVERY_DESIGN.md](LAN_P2P_RELIABLE_DELIVERY_DESIGN.md) | LAN P2P V2 可靠消息投递架构与协议实施基线 | 理解核心通信设计 |
 | 5 | [LAN_P2P_ARCHITECTURE_DECISIONS.md](LAN_P2P_ARCHITECTURE_DECISIONS.md) | LAN P2P 方案对照、边界与关键架构决策 | 需要理解决策由来时 |
