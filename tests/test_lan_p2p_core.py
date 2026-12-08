@@ -1,4 +1,6 @@
 import hashlib
+import json
+import shutil
 import ast
 import os
 import subprocess
