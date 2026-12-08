@@ -965,7 +965,7 @@ public class TrackingServiceLifecycleTest {
             String senderId = "fragment-ack-peer";
             final String messageId = "fragment-revoke-" + System.nanoTime();
             long createdAtMs = System.currentTimeMillis();
-            String body = new String(new char[2701]).replace('\\0', 'b');
+            String body = new String(new char[2701]).replace('\0', 'b');
             List<LanP2pFragments.Fragment> fragments = LanP2pFragments.split(body);
             assertTrue("message must contain more than the first eight-fragment window",
                     fragments.size() > 8);
