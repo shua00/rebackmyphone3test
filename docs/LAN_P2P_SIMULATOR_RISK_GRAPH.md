@@ -2,12 +2,12 @@
 
 > 建立日期：2026-12-01  
 > 分支：feature/lan-p2p-v2-only  
-> 文档性质：风险登记与证据导航，不是测试报告，也不是产品验收结论。  
+> 文档性质：T1—T16 / R-03 / R-06 / R-08 历史风险登记与证据导航，不是当前全项目风险总表、测试报告或产品验收结论。  
 > 模型/测试基线：T1—T16 代码测试基线 0bd146ef0f676effe059c1874840952ef06d462d。  
 > 历史源码审计基线：2a874df5ddc7324139c77d31b3f88841a89c097b（R-08 多目标投递只读审计快照，不代表当前 HEAD）。
 > 最近证据更新提交：2ae70308dcddc86847a79fd15016258899eab078；该提交包含此前多轮生产代码与测试变更，不能据此声称当前 HEAD 已完成全量源码复审。
 > 本轮校正范围：文档风险编号、状态与证据导航；不修改生产代码。  
-> 当前源码抽查：TrackingService.java Blob b1daa13b10c2909815dabde1804db62ec1fdb298；LanPeerChallengeAckPolicy.java Blob b6ff3a8e29cbd7e6cbeea5b5f032ab931c8bdab2；LanChatStore.java Blob 1e042d78c55cda2ddd0a73a0bc86ac73c5dc7218。  
+> 历史源码抽查（该次风险图谱更新时）：TrackingService.java Blob b1daa13b10c2909815dabde1804db62ec1fdb298；LanPeerChallengeAckPolicy.java Blob b6ff3a8e29cbd7e6cbeea5b5f032ab931c8bdab2；LanChatStore.java Blob 1e042d78c55cda2ddd0a73a0bc86ac73c5dc7218。当前全局风险和阶段状态以生产 GOVERNANCE_MASTER 与专题风险台账为准。  
 > 重要边界：本图谱把已有测试证据、源码审计、现场日志线索和未知项分开登记；风险被登记不代表已经复现、修复或验证。
 
 ## 1. 用途与判定规则
