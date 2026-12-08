@@ -2487,3 +2487,13 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - TrackingServiceLifecycleTest.destroyDrainsAcceptedAuthenticatedFragmentBeforeClosingStoreAndSuppressesFinalAck 独立证明已接受 Fragment 持久化可 drain 完成，而 Service Epoch/ingress Lease 撤销后最终 chat.ack 被抑制。
 - 上述测试与 Fragment continuation final sender gate 竞态测试均在 SHA 0fc925052d9453de9e2514ef855e3412878734e2 的 Run [47955769174](https://github.com/shua00/rebackmyphone3test/actions/runs/47955769174) 中通过；8/8 Jobs success。
 - 结论：ACK Receipt 的持久化权限与旧 Listener 的发送权限严格分离；该项 ISOLATED_VERIFIED。生产运行时代码未修改，TS-NET-01 与 Stage 0 仍 IN_PROGRESS / DRAFT / NOT EXIT。
+
+## 2026-12-08：TS-NET-01 Python shutdown P4-15 服务级故障注入（隔离候选）
+
+- 本节记录测试仓库隔离分支 `test/ts-net-01-p0-ingress-lease-20261205` 的 P4-15 候选；不代表生产当前状态或同步授权。
+- 候选代码/测试 SHA：`0cc3a8951d6abd58f8eb9d51e7f9a4f1cbce6df1`；CI Run [48027387023](https://github.com/shua00/rebackmyphone3test/actions/runs/48027387023) 精确匹配，7 Jobs success，Android Build skipped，Python 659 tests / 1 skipped。
+- 新增动态覆盖：Rescue2 双 SIGTERM 在 Dispatcher drain 中发生；chat/Rescue2 活动 HTTP handler + 真实 Recovery Worker 的 SIGTERM；Server2 health/UDP bind 冲突；Server2 SQLite EXCLUSIVE writer lock；Dispatcher drain timeout 后真实 UDP Socket 关闭。
+- 隔离修正：Rescue2 SIGTERM one-shot interrupt；活动 HTTP request thread 非 daemon 且 server_close 等待；chat/Rescue2/Server2 shutdown report 反映 join 后仍存活的线程/连接/Future 并置位 timed_out。
+- **未完成边界：** Listener rebind 与已排队旧 Socket task 的 generation/所有权交接仍未验证；Armbian systemd StopTimeout 未实测；长时间不结束的 HTTP/SQLite 调用是否满足固定总退出预算仍未证明。
+- 生产 `chat.py` / `rescue2.py` / `server2.py` Blob 与测试候选不同，生产未同步。该子项为 `ISOLATED_VERIFIED_WITH_FOLLOWUP_OPEN`，不构成 TS-NET-01 或 Stage 0 Exit。
+
