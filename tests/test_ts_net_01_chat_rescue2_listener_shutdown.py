@@ -317,7 +317,8 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     client = socket.create_connection(("127.0.0.1", tcp), timeout=3)
                     client.sendall(b"GET /held HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n")
                     self.assertTrue(self._wait(lambda: Path(tmp, "handler-started").exists()),
-                                    "chat active HTTP handler did not start")
+                                    "chat active HTTP handler did not start; child_exit=%r log=%s" %
+                                    (proc.poll(), log_path.read_text(encoding="utf-8", errors="replace")))
                     proc.send_signal(signal.SIGTERM)
                     time.sleep(0.2)
                     self.assertIsNone(proc.poll(),
@@ -326,7 +327,6 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     self.assertEqual(0, proc.wait(timeout=8),
                                      "chat did not finish shutdown after active HTTP handler returned")
                     output = log_path.read_text(encoding="utf-8", errors="replace")
-                    self.assertIn("handler-finished", output) if False else None
                     self.assertTrue(Path(tmp, "handler-finished").exists(),
                                     "chat active HTTP handler did not finish")
                     report_line = next(line for line in output.splitlines()
