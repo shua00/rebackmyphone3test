@@ -236,6 +236,9 @@ if __name__ == "__main__":
                     self.assertTrue(self._wait(lambda: Path(tmp, "drain-entered").exists()),
                                     "first SIGTERM did not enter coordinator drain")
                     proc.send_signal(signal.SIGTERM)
+                    # Keep the child inside the instrumented drain long enough
+                    # for Python to dispatch the second signal before release.
+                    time.sleep(0.25)
                     Path(tmp, "release-drain").touch()
                     code = proc.wait(timeout=8)
                     output = log_path.read_text(encoding="utf-8", errors="replace")
