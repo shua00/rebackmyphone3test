@@ -96,8 +96,8 @@
 
 | 文档 | 作用与证据边界 |
 |---|---|
-| [IPMSG_ANDROID_APK_REVERSE_ENGINEERING.md](IPMSG_ANDROID_APK_REVERSE_ENGINEERING.md) | Android IPMsg APK 静态逆向分析及对 V2 的借鉴结论；应区分静态分析事实与尚未完成的动态验证。 |
-| [IPMSG_ANDROID_REFERENCE_ANALYSIS_ZH.md](IPMSG_ANDROID_REFERENCE_ANALYSIS_ZH.md) | IPMsg/Android 局域网通信机制参考研究及 V2 适配结论，说明借鉴范围和不照搬的边界。 |
+| [IPMSG_ANDROID_APK_REVERSE_ENGINEERING.md](IPMSG_ANDROID_APK_REVERSE_ENGINEERING.md) | IPMsg 双 APK 静态逆向、样本证据等级、公开协议/Android 实现交叉参考、V2 适配结论及历史状态边界 |
+
 | [IPMSG_CLONE_1.1.11_REFERENCE_ANALYSIS.md](IPMSG_CLONE_1.1.11_REFERENCE_ANALYSIS.md) | IPMessenger Clone 1.1.11 APK 静态参考分析；不是运行时抓包或真机行为验证报告。 |
 
 ## 6. 运行日志、诊断与历史成果

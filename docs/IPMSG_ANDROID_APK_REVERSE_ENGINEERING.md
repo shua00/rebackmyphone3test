@@ -87,3 +87,62 @@ APK 内的 `ipmsg/resources.properties` 明确写有 `ports=2425`、`receiveMax=
 两份 APK 的核心类结构、关键方法职责、主要调用关系、协议命令类别，以及第一份 APK 的端口配置已经提取，足以支持架构层面的借鉴决策。尚未完成的是所有关键方法的完整 DEX 指令级控制流还原、第二份 APK 的全部常量数值、全部超时/重试分支，以及设备抓包行为对照。
 
 因此准确结论是：核心架构静态逆向已完成，细节级逆向未完；借鉴的是成员发现/应答、成员表、直接单播、收发与 UI 分层、接收确认与阅读通知分离、UDP 消息与 TCP 文件载荷分离，不是照搬旧协议。
+
+## 8. 样本身份、来源与证据等级补充
+
+用户提供的 `IPMessenger Clone! 1.1.11.apk` 样本信息：
+
+- SHA-256：`94d43d0b381c74ec5b2e38c5ecf97df8f61f073cbab93b54eb8b9e555ce48f0f`
+- MD5：`2c96ecd3b8f9dae457321421e6085007`
+- 包名线索：`jp.co.cyberbeing.ipclone`
+
+样本签名证书主题为通用 Android 测试证书，与应用商店资料列出的 CyberBeing 开发者证书不同；样本 MD5 也与公开 APK 目录所列值不同。这可能由导出或重新签名造成，不足以证明恶意行为，但不能仅凭文件名认定它是开发者原始签名发行包。
+
+分析覆盖 ZIP/DEX 字符串、类/方法/字段符号、方法调用索引及签名证书；当时未取得可用 JADX/Apktool，未完成逐行 Java 方法体反编译。类名、命令常量、调用关系属于二进制静态证据；完整命令条件、线程时序、重试次数、异常分支和设备运行行为不能仅凭符号推断。
+
+## 9. 公开协议与可读实现交叉参考
+
+以下来源用于核对协议语义或参考可读实现，不是用户提供 APK 的源代码：
+
+- IP Messenger 官方协议规范：[prot-eng.txt](https://github.com/shirouzu/ipmsg/blob/master/prot-eng.txt)
+- 官方较新协议说明：[protocol.txt](https://github.com/shirouzu/ipmsg/blob/master/protocol.txt)
+- [shirouzu/ipmsg](https://github.com/shirouzu/ipmsg)：官方 Windows 参考实现
+- [zyqg/feiq-android](https://github.com/zyqg/feiq-android)：独立开源 Android 飞秋实现
+
+传统成员发现流程包括 `BR_ENTRY`、`ANSENTRY`、`BR_EXIT`；官方 Windows 实现对成员响应加入随机延迟，以降低大量成员同时响应造成的突发。该机制可作为发现控制面的参考，但不是身份认证。本项目仍以 V2 challenge/response、稳定 peer ID 和已验证 endpoint 为准。
+
+送达确认与阅读通知必须分离：`SENDMSG + SENDCHECKOPT` 请求接收确认，`RECVMSG` 确认原 packet number；`READMSG` / `ANSREADMSG` 属于阅读通知语义。V2 `chat.ack` 表示认证通过且接收端已持久化，不表示用户已读。
+
+传统 IPMsg 使用 UDP 承载消息/控制报文、TCP 承载文件/目录内容。可借鉴控制面与大载荷传输分离，但不替换当前 V2 envelope、HMAC、1200 字节上限和 SQLite 逐目标账本。
+
+### Feiq Android 实现的职责划分参考
+
+公开的 `zyqg/feiq-android` 实现中可见：
+
+- `FeiqEngine`：协议解析、peer 列表、收发状态与 UI Flow 分离。
+- `UdpChannel`：统一 UDP 监听、广播和单播。
+- `MessageRepository`：消息数据与界面通知分离。
+- `FeiqService`：网络回调后重建 socket 并重新广播。
+- 图片分块 ACK 使用同步快速发送路径；文件传输独立走 TCP。
+
+不照搬其 JSON 文件聊天历史、主要以 IP 为键的 peer 列表，也不把事件流 ACK 当作 SQLite 逐设备 Outbox/Inbox。其价值是职责划分和协议兼容参考，不是本项目可靠投递的最终架构。
+
+## 10. 历史实施记录（仅作为历史快照）
+
+旧版参考研究文档曾记录以下 V2 实施事项。它们用于保留决策来历，**不代表当前 HEAD 的实现状态或当前验收结论**；需要判断现状时必须重新核对生产代码、测试和当前治理证据：
+
+1. 移除发送路径固定 `Thread.sleep(500ms)` 的发现等待，让发现广播与消息发送并行推进。
+2. 曾记录每轮最多 8 次自动发送，耗尽后进入 `retry_paused`，保留消息和未 ACK 目标。
+3. 曾记录网络/监听/peer 验证恢复事件可重开有限预算，并采用每消息 60 秒冷却。
+4. 曾记录恢复事件合并标记，以避免事件在重试批次执行中到达后丢失。
+5. 曾记录部分 ACK 后保留已 ACK 目标状态，后续只补未 ACK 目标。
+6. 曾记录 SQLite schema v4→v5 增量迁移。
+7. 曾记录最终 ACK 可能晚于 250ms latch；ACK 落账线程再次检查目标并回收 SharedPreferences 兼容队列，以避免长期占用旧 50 条入队容量。
+
+以上数字和机制都是原文历史记录；不能将 8 次、60 秒、250ms 或 schema 版本直接当作当前规范。当前产品/协议策略以治理总控和当前专题规范为准。
+
+## 11. 历史审计清单（不替代当前验收）
+
+旧文档还列出过以下审计主题：ACK 入口身份/来源/endpoint 校验；Inbox 先持久化再 ACK；重复消息不重复展示且重 ACK；部分 ACK、重试耗尽、恢复冷却与进程重启；结构化接收日志；FIFO 等待、UDP dispatch、ACK 和端到端延迟分解；双机、多机和网络切换实测。
+
+旧版文档曾引用 Actions #285–#289 作为当时 Python 验证与 Android 编译证据。该记录属于历史 SHA/历史工作流快照，不能替代当前权威 HEAD 的 CI，也不能据此将上述审计主题标记为当前全部通过。当前进度与验收状态以 `GOVERNANCE_MASTER.md`、对应专题主文档和实时 CI 为准。
