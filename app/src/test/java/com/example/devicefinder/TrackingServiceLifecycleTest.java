@@ -1081,7 +1081,7 @@ public class TrackingServiceLifecycleTest {
                     "test-secondary-survives-primary-bind-failure",
                     secondaryAddress, 32, secondaryAddress);
             LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
-            lifecycle.reconcileCompletePlan(Arrays.asList(primaryPath, secondaryPath));
+            lifecycle.reconcileCompletePlan(java.util.Arrays.asList(primaryPath, secondaryPath));
             LanPathVersion primaryVersion = lifecycle.versionFor(primaryPath.identity());
             LanPathVersion secondaryVersion = lifecycle.versionFor(secondaryPath.identity());
             assertNotNull(primaryVersion);
@@ -1105,13 +1105,15 @@ public class TrackingServiceLifecycleTest {
             long secondaryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
             while (System.nanoTime() < secondaryDeadline) {
                 secondaryLease = runtime.get(secondaryFingerprint);
-                if (secondaryLease != null && secondaryLease.isCurrentAndUsable()) break;
+                if (secondaryLease != null && secondaryLease.isSocketUsable()
+                        && runtime.getBySocket(secondaryLease.socket) == secondaryLease) break;
                 Thread.sleep(10L);
             }
             assertNotNull("secondary Listener must remain available after primary bind failure",
                     secondaryLease);
             assertTrue("secondary Listener Lease must remain current",
-                    secondaryLease.isCurrentAndUsable());
+                    secondaryLease.isSocketUsable()
+                            && runtime.getBySocket(secondaryLease.socket) == secondaryLease);
             assertNull("failed primary bind must not publish rescueSocketRef",
                     field(service, "rescueSocketRef"));
             assertNull("failed primary bind must retire its primary Listener Instance",
@@ -1131,15 +1133,15 @@ public class TrackingServiceLifecycleTest {
             assertTrue(store.enqueueWithRecipientSnapshot(messageId, localPeerId,
                     "secondary-only-outbox-message", System.currentTimeMillis(),
                     Collections.emptyMap()));
-            assertEquals("new Outbox message starts with zero charged attempts",
-                    0, store.getOutboxRetryAttemptCount(messageId));
+            assertTrue("new Outbox message starts with zero charged attempts",
+                    store.getOutboxRetryAttemptCount(messageId) == 0);
 
             Method transmit = TrackingService.class.getDeclaredMethod(
                     "transmitLocalUdpMessage", String.class, String.class);
             transmit.setAccessible(true);
             transmit.invoke(service, "secondary-only-outbox-message", messageId);
-            assertEquals("Outbox must remain durable without charging an attempt when primary is absent",
-                    0, store.getOutboxRetryAttemptCount(messageId));
+            assertTrue("Outbox must remain durable without charging an attempt when primary is absent",
+                    store.getOutboxRetryAttemptCount(messageId) == 0);
             assertTrue("no message-scoped recipient may be invented without a message ACK",
                     store.loadTargets(messageId).isEmpty());
         } finally {
