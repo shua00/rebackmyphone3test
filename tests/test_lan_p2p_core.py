@@ -8988,14 +8988,11 @@ while True:
 
     def test_p0_2_server2_health_reports_ready_during_real_listener_backoff(self):
         import shutil, socket, urllib.request, urllib.error, json
-        probe=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
-        try:
-            probe.bind(("0.0.0.0",8081))
-        except OSError:
-            self.skipTest("health port 8081 is occupied; environment conflict, not a pass")
-        finally:
-            probe.close()
-        repo_root=Path(__file__).resolve().parents[1]
+        repo_root=Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
+        health_probe=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+        health_probe.bind(("127.0.0.1",0))
+        health_port=health_probe.getsockname()[1]
+        health_probe.close()
         with tempfile.TemporaryDirectory() as td:
             service=os.path.join(td,"server2.py"); shutil.copyfile(repo_root/"server2.py",service)
             udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); udp.bind(("127.0.0.1",0))
@@ -9004,7 +9001,19 @@ while True:
             rebound=os.path.join(td,"rebound")
             code=r"""
 import importlib.util,os,socket as rs,sys,threading,time as rt,json
-path,port,marker,release,rebound=sys.argv[1:]
+path,port,marker,release,rebound,health_port=sys.argv[1:]
+original_socket=rs.socket
+def health_socket_factory(*a,**k):
+ raw=original_socket(*a,**k)
+ if len(a)>1 and a[1]==rs.SOCK_STREAM:
+  class H:
+   def bind(self,addr):
+    if int(addr[1])==8081: addr=("127.0.0.1",int(health_port))
+    return raw.bind(addr)
+   def __getattr__(self,n):return getattr(raw,n)
+  return H()
+ return raw
+rs.socket=health_socket_factory
 sp=importlib.util.spec_from_file_location("health_service",path);m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
 m.CHAT_DEDUP_DB=os.path.join(os.path.dirname(path),"chat.sqlite3");m.UDP_LISTEN_PORT=int(port)
 m._start_v2_recovery_retry_worker=lambda:None;m.send_startup_peer_beacon=lambda *a,**k:0
@@ -9029,7 +9038,8 @@ def sl(sec):
   open(rebound,"w").close()
  else:rt.sleep(.01)
 m.time=type("T",(),{"sleep":staticmethod(sl),"time":staticmethod(rt.time)})
-m._PROCESS_SHUTDOWN_EVENT.wait=sl
+shutdown_event=getattr(m,"_PROCESS_SHUTDOWN_EVENT",None)
+if shutdown_event is not None: shutdown_event.wait=sl
 threading.Thread(target=m.health_server,daemon=True).start();threading.Thread(target=m.udp_listener,daemon=True).start()
 deadline=rt.time()+15
 while rt.time()<deadline:
@@ -9040,10 +9050,10 @@ while rt.time()<deadline:
  rt.sleep(.01)
 while True:rt.sleep(1)
 """
-            proc=subprocess.Popen([sys.executable,"-u","-c",code,service,str(port),marker,release,rebound],
+            proc=subprocess.Popen([sys.executable,"-u","-c",code,service,str(port),marker,release,rebound,str(health_port)],
                 cwd=td,env=self._env(repo_root),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             def health():
-                req=urllib.request.Request("http://127.0.0.1:8081/health")
+                req=urllib.request.Request("http://127.0.0.1:%d/health" % health_port)
                 try:
                     with urllib.request.urlopen(req,timeout=2) as response:
                         return response.status,json.loads(response.read().decode())
@@ -9067,7 +9077,7 @@ while True:rt.sleep(1)
     def test_p0_3_real_send_entries_use_old_socket_during_backoff(self):
         import shutil, socket, json
         from lan_p2p_core import decode_packet
-        repo_root=Path(__file__).resolve().parents[1]
+        repo_root=Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code=self._listener_child_code()
         cases=(("chat.py","chat.py","v2"),("rescue2.py","rescue2","v2"),
                ("server2.py","server2","v2"),("server2.py","server2","legacy"))
