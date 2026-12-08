@@ -2497,3 +2497,10 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - **未完成边界：** Listener rebind 与已排队旧 Socket task 的 generation/所有权交接仍未验证；Armbian systemd StopTimeout 未实测；长时间不结束的 HTTP/SQLite 调用是否满足固定总退出预算仍未证明。
 - 生产 `chat.py` / `rescue2.py` / `server2.py` Blob 与测试候选不同，生产未同步。该子项为 `ISOLATED_VERIFIED_WITH_FOLLOWUP_OPEN`，不构成 TS-NET-01 或 Stage 0 Exit。
 
+
+## 2026-12-08：R-08 WINDOW 单策略决策与实现差距校准
+
+- 本节覆盖 2026-12-01“flight identity 语义复核”中把 FIRST_FLIGHT 当作待决选项的历史建议：产品策略现已选择 WINDOW 单策略，不实现 FIRST_FLIGHT，不新增 flight ID/nonce。旧分析作为历史证据保留，不再作为当前产品待决项。
+- 每条消息创建时读取可配置窗口时长，固定配置值并持久化绝对 deadline；配置变更不影响已创建消息。窗口关闭只禁止新增 Peer，不停止已准入目标的 ACK、重试与恢复。
+- 默认时长候选 2/5/10 秒尚未定稿。当前生产 Android 与 Python 仍固定 10 秒，并在首次实际发现发送时写入 deadline；这与创建时快照契约不一致，尚未实现。
+- 这条记录只校准设计决策和实现缺口，不修改 runtime/protocol/schema/tests，也不改变当前优先级：P4-19 关闭后先完成 Python Listener 服务级 Harness 后续复现与边界报告，再按治理顺序重新安排 R-08 实施。R-08 仍 OPEN，Stage 0 仍 IN_PROGRESS / NOT PASSED / NOT EXIT。

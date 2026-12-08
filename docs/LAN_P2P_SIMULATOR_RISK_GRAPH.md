@@ -129,8 +129,9 @@ CI 的 606 项 Python 测试包含多个独立集合，不是 606 项 LAN P2P �
 - 目标级 ACK/dispatch 协调、Store fail-closed 查询、多目标长消息 ACK 交错、八片 flight 选择性重传、生产 Path Datagram Sender、Path Lease/Path Gate、Socket close 与 Path Generation replacement 均已有 L2 自动化证据。
 - 最近完整 CI Run [46557916573](https://github.com/shua00/rebackmyphone3/actions/runs/46557916573) 8/8 Jobs success；Android 单测/Debug 与精简 Release 构建、Python、Windows Socket、双平台模拟器和 Rescue2 参考模型通过。
 - 当前状态：目标级 Store/dispatch 与普通 ACK 收件人三态契约均已有 L2 证据；真实多 Android 群聊、热点/VPN/双路由仍未验收。
-- 未决语义（独立于物理网络）：admitBroadcastFragmentAckTarget() 只验证 fragmentIndex=0..7、消息发现窗口和 endpoint 等条件；ACK 未携带可验证 flight identity，故不能证明来自首次实际广播而非后续 retry。当前仅证明“窗口内首个 8 片索引范围的有效 ACK 可建立 message-scoped target”。
-- 下一步：先明确是否严格要求 first-flight-only。若要求，需设计可验证的 flight ID/nonce 与兼容/持久化规则；若不要求，则校正文案与测试语义。此项不能只靠真机验收关闭。物理多 Android 行为仍待获准验收；不把 R-06 Service Destroy 生命周期测试归入本风险。真机验收继续暂停。
+- **策略决策已更新（2026-12-08）：** R-08 采用 WINDOW 单策略，不实现 FIRST_FLIGHT；不再把缺少 flight identity 视为产品语义缺陷。fragment ACK 的索引范围/窗口/endpoint 校验仍须按既定规则验证，但不要求它证明来自首次实际广播而非后续 retry。
+- **当前真实实现差距：** Android 与 Python 仍固定 10 秒，并在首次实际发现发送时写入 deadline；当前决策要求消息创建时快照可配置时长并持久化绝对 deadline，且配置变化不影响已创建消息。默认时长候选 2/5/10 秒尚未定稿。
+- **窗口关闭边界：** 只拒绝新增 Peer；已准入目标的 ACK、重试、恢复继续。物理多 Android 行为仍待获准验收；不把 R-06 Service Destroy 生命周期测试归入本风险。R-08 保持 OPEN。
 
 ### R-09 — 真实设备资源基线
 

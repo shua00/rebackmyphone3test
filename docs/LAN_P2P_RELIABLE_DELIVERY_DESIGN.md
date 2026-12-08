@@ -433,3 +433,12 @@ ACK 拒绝日志同时记录来源 IP/UDP 端口、内存 verified-route 匹配�
 - Python ACK 要求 target/message 身份匹配，并匹配当前 active route 或该消息最近一次精确尝试 endpoint；尝试 endpoint 只用于该消息确认，不会把 peer 状态提升为 active。
 - peer.ack 的历史 outbox 重放由恢复 worker 执行；UDP receive loop 只登记 peer recovery 并唤醒 worker，避免在接收线程中同步批量发送。
 - 路由重新验证事件可绕过普通重试 backoff，但不绕过每目标最大尝试次数；只有冷却后的显式恢复才重开耗尽预算。
+
+## 23. 2026-12-08：R-08 WINDOW 单策略决策校准（覆盖历史固定时长快照）
+
+- **准入策略：** 仅采用 WINDOW；不实现 FIRST_FLIGHT，不要求 ACK 证明来自首次实际广播 flight，也不新增 flight ID/nonce 作为该策略的前置条件。
+- **deadline：** 窗口时长可配置；每条消息创建时读取并固定配置值，计算并持久化绝对截止时间。后续配置调整只影响新消息，不修改已创建消息的 deadline。
+- **窗口到期：** 只关闭该消息新增 Peer 的准入；已经准入的目标仍可 ACK、按目标预算重试，并由恢复事件继续恢复。窗口到期不能把已准入目标一并冻结或停发。
+- **默认值：** 尚未定稿；候选 2/5/10 秒。本文第 15、20 节及其他历史记录中的 10 秒和“首次实际广播开始计时”是历史实现快照，不再是当前规范值。
+- **当前实现差距（只读核对）：** Android LanChatRetryPolicy.FIRST_DISCOVERY_WINDOW_MS 仍为 10,000ms，LanChatStore 在 beginOrReadDiscoveryWindow 首次启动窗口时才写入 deadline；Python lan_p2p_core.FIRST_DISCOVERY_WINDOW_MS 仍为 10,000ms，begin_outgoing_discovery_window 在首次实际 UDP dispatch 时使用默认值。两端尚未在消息创建时快照可配置时长并持久化 deadline。
+- 本节定义的是产品/协议策略，不代表实现完成。实现与回归工作按全局治理顺序排期；在 P4-19 关闭及后续 Listener 服务级 Harness 边界报告完成前，不提前启动该修复。
