@@ -315,7 +315,7 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     self.assertTrue(self._wait(lambda: Path(tmp, "recovery-started").exists()),
                                     "chat real Recovery Worker did not start")
                     client = socket.create_connection(("127.0.0.1", tcp), timeout=3)
-                    client.sendall(b"GET /held HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n")
+                    client.sendall(bytes.fromhex("474554202f68656c6420485454502f312e300d0a0d0a"))
                     self.assertTrue(self._wait(lambda: Path(tmp, "handler-started").exists()),
                                     "chat active HTTP handler did not start; child_exit=%r log=%s" %
                                     (proc.poll(), log_path.read_text(encoding="utf-8", errors="replace")))
