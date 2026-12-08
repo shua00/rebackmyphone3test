@@ -19,6 +19,7 @@
 | TS-LISTENER-01 No-op Reschedule | `test/ts-listener-01-noop-reschedule-prod-baseline` | `150d52398c34f1073310a4a1749429cbc64e52d9` | `5812c70fa09e52124ce9e7ecfcf95280339b071d` | [46883571471](https://github.com/shua00/rebackmyphone3test/actions/runs/46883571471) attempt 2 | 8/8 Jobs success | Run 后 2 个提交；compare 仅增加/修改专题文档。attempt 1 环境下载失败，attempt 2 成功 |
 | TS-DATA-02 Log Upload Snapshot | `test/ts-data-02-log-upload-snapshot` | `a4e74c9e5f53c6b0c1b7b515c117047c5d53bf1e` | `27d242a5b2c0f29f651f38fbdf6c3b080c730b8a` | [47047132814](https://github.com/shua00/rebackmyphone3test/actions/runs/47047132814) | 8/8 Jobs success | Run 后 5 个提交；逐文件 compare 仅 docs/ 变化 |
 | TS-NET-01 Python Listener P0 Harness | `test/ts-net-01-p0-ingress-lease-20261205` | `c3c9f546c7cddf1d66b3e5f763190c9cd676f0b9` | `07aadce80e2657de1951daeb0d9ff54adaff57b6` | [47982911095](https://github.com/shua00/rebackmyphone3test/actions/runs/47982911095) | 7 Jobs success；Android Build skipped（路径过滤） | Run 后 1 个提交；compare 仅审计文档变化 |
+| TS-NET-01 Python shutdown P4-15 | `test/ts-net-01-p0-ingress-lease-20261205` | `0cc3a8951d6abd58f8eb9d51e7f9a4f1cbce6df1` | `0cc3a8951d6abd58f8eb9d51e7f9a4f1cbce6df1` | [48027387023](https://github.com/shua00/rebackmyphone3test/actions/runs/48027387023) | 7 Jobs success；Android Build skipped；Python 659 tests / 1 skipped | Run head_sha 精确匹配；后续仅文档更新待 compare |
 
 ### 1.1 TS-LC-01/02 另一套历史候选（不可与当前候选混用）
 
