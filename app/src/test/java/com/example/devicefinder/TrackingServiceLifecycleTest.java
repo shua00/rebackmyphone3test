@@ -115,6 +115,37 @@ public class TrackingServiceLifecycleTest {
         }
     }
 
+
+    public static class BlockingFragmentLoadPendingStore extends LanChatStore {
+        static volatile CountDownLatch loadEntered;
+        static volatile CountDownLatch allowLoadReturn;
+        static volatile String blockedMessageId;
+        BlockingFragmentLoadPendingStore(android.content.Context context) { super(context); }
+        @Override public List<PendingMessage> loadPending(int limit) {
+            List<PendingMessage> rows = super.loadPending(limit);
+            String target = blockedMessageId;
+            boolean containsTarget = false;
+            if (target != null) for (PendingMessage row : rows) {
+                if (target.equals(row.messageId)) { containsTarget = true; break; }
+            }
+            if (containsTarget) {
+                CountDownLatch entered = loadEntered;
+                CountDownLatch release = allowLoadReturn;
+                if (entered != null) entered.countDown();
+                if (release != null) {
+                    try {
+                        if (!release.await(5L, TimeUnit.SECONDS))
+                            throw new AssertionError("loadPending release timed out");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError("loadPending barrier interrupted", interrupted);
+                    }
+                }
+            }
+            return rows;
+        }
+    }
+
     private static Field declaredField(Object target, String name) throws Exception {
         Class<?> type = target.getClass();
         while (type != null) {
@@ -882,6 +913,137 @@ public class TrackingServiceLifecycleTest {
             BlockingFragmentAdvanceService.continuationExecuteEntered = null;
             BlockingFragmentAdvanceService.allowContinuationExecute = null;
             BlockingFragmentAdvanceService.continuationRejected = null;
+        }
+    }
+
+
+    @Test
+    public void fragmentContinuationCannotSendAfterLeaseRevocationDuringStoreLoad()
+            throws Exception {
+        CountDownLatch loadEntered = new CountDownLatch(1);
+        CountDownLatch allowLoadReturn = new CountDownLatch(1);
+        BlockingFragmentLoadPendingStore.loadEntered = loadEntered;
+        BlockingFragmentLoadPendingStore.allowLoadReturn = allowLoadReturn;
+
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        DatagramSocket sender = null;
+        try {
+            TrackingService service = controller.get();
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) { startup.interrupt(); startup.join(1000L); }
+
+            LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime = (LanChatListenerRuntime) field(service, "lanChatListenerRuntime");
+            LanNetworkPath secondaryPath = LanNetworkPath.localInterfaceCandidate(
+                    "test-fragment-continuation-revoke",
+                    (Inet4Address) InetAddress.getByName("127.0.0.1"), 8, null);
+            List<LanNetworkPath> completePlan = new ArrayList<>();
+            LanPathLifecycle.Snapshot current = lifecycle.currentSnapshot();
+            if (current != null) completePlan.addAll(current.paths());
+            completePlan.add(secondaryPath);
+            lifecycle.reconcileCompletePlan(completePlan);
+            LanPathVersion version = lifecycle.versionFor(secondaryPath.identity());
+            assertNotNull(version);
+
+            Constructor<LanChatListenerPathPlan> planConstructor =
+                    LanChatListenerPathPlan.class.getDeclaredConstructor(LanNetworkPath.class, List.class);
+            planConstructor.setAccessible(true);
+            setField(service, "lanChatListenerPathPlan",
+                    planConstructor.newInstance(secondaryPath, Collections.singletonList(secondaryPath)));
+            Method startListener = TrackingService.class.getDeclaredMethod(
+                    "startSecondaryLanChatListener", LanNetworkPath.class, LanPathVersion.class);
+            startListener.setAccessible(true);
+            startListener.invoke(service, secondaryPath, version);
+
+            String fingerprint = secondaryPath.diagnosticFingerprint();
+            LanChatListenerInstance instance = null;
+            long listenerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+            while (System.nanoTime() < listenerDeadline) {
+                instance = runtime.getInstance(fingerprint);
+                if (instance != null && instance.socket() != null
+                        && runtime.get(fingerprint) != null) break;
+                Thread.sleep(10L);
+            }
+            assertNotNull("production secondary listener must be installed", instance);
+            assertNotNull(instance.socket());
+            LanChatListenerRuntime.Lease lease = runtime.get(fingerprint);
+            assertNotNull(lease);
+
+            LanChatStore originalStore = (LanChatStore) field(service, "lanChatStore");
+            assertNotNull(originalStore);
+            originalStore.closeStore();
+            BlockingFragmentLoadPendingStore store = new BlockingFragmentLoadPendingStore(service);
+            setField(service, "lanChatStore", store);
+
+            Method getPeerId = TrackingService.class.getDeclaredMethod("getUniqueDeviceId");
+            getPeerId.setAccessible(true);
+            String localPeerId = (String) getPeerId.invoke(service);
+            Field secretField = TrackingService.class.getDeclaredField("RESCUE_SECRET");
+            secretField.setAccessible(true);
+            String secret = (String) secretField.get(null);
+            String senderId = "fragment-revoke-peer";
+            String messageId = "fragment-revoke-" + System.nanoTime();
+            BlockingFragmentLoadPendingStore.blockedMessageId = messageId;
+            long createdAtMs = System.currentTimeMillis();
+            String body = new String(new char[601]).replace('\0', 'b');
+            List<LanP2pFragments.Fragment> fragments = LanP2pFragments.split(body);
+            assertTrue(fragments.size() > 1);
+            assertTrue(store.enqueueWithRecipientSnapshot(messageId, localPeerId, body,
+                    createdAtMs, Collections.emptyMap()));
+            android.content.ContentValues deadline = new android.content.ContentValues();
+            deadline.put("delivery_deadline_ms", System.currentTimeMillis() + 60000L);
+            assertTrue(store.getWritableDatabase().update("lan_outbox", deadline,
+                    "message_id=?", new String[]{messageId}) == 1);
+
+            sender = new DatagramSocket(8887, InetAddress.getByName("127.0.0.1"));
+            sender.setSoTimeout(700);
+            JSONObject ack = LanP2pProtocol.create(
+                    "chat.fragment.ack", senderId, "android", "android-main");
+            ack.put("target_peer_id", localPeerId);
+            ack.put("message_id", messageId);
+            ack.put("fragment_index", 0);
+            ack.put("status", "received");
+            byte[] payload = LanP2pProtocol.encode(ack, secret);
+            sender.send(new DatagramPacket(payload, payload.length,
+                    InetAddress.getByName("127.0.0.1"), 8888));
+
+            assertTrue("continuation must pass its initial context guard and enter Store load",
+                    loadEntered.await(3L, TimeUnit.SECONDS));
+            String bitmap = store.loadTargetFragmentAckBitmap(messageId, senderId);
+            assertNotNull(bitmap);
+            assertTrue(bitmap.charAt(0) == '1');
+            assertTrue(bitmap.substring(1).matches("0+"));
+
+            LanDispatchGate gate = (LanDispatchGate) field(service, "lanDispatchGate");
+            assertTrue("test must revoke the exact old Lease under its Path Write gate",
+                    gate.withPathWrite(lease.pathVersion.pathIdentity, () -> {
+                        assertTrue(lease.resourceOwner.revoke());
+                        assertTrue(runtime.remove(lease));
+                    }));
+            assertNull("old socket must no longer resolve to a current Listener Lease",
+                    runtime.getBySocket(lease.socket));
+
+            allowLoadReturn.countDown();
+            java.util.Set<?> active = (java.util.Set<?>) field(service, "activeLanChatFragmentAdvances");
+            long drainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+            while (System.nanoTime() < drainDeadline && !active.isEmpty()) Thread.sleep(10L);
+            assertTrue("continuation must finish after stale dispatch is rejected", active.isEmpty());
+
+            try {
+                DatagramPacket unexpected = new DatagramPacket(new byte[4096], 4096);
+                sender.receive(unexpected);
+                throw new AssertionError("revoked Listener Socket emitted a Fragment after Store load");
+            } catch (SocketTimeoutException expectedNoSend) {
+                // No Fragment datagram was emitted by the revoked Listener Socket.
+            }
+        } finally {
+            allowLoadReturn.countDown();
+            if (sender != null) sender.close();
+            controller.destroy();
+            BlockingFragmentLoadPendingStore.loadEntered = null;
+            BlockingFragmentLoadPendingStore.allowLoadReturn = null;
+            BlockingFragmentLoadPendingStore.blockedMessageId = null;
         }
     }
 
