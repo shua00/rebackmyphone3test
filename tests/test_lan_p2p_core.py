@@ -9130,8 +9130,12 @@ while True:rt.sleep(1)
                     self._wait_file(marker, proc)
                     with open(marker, encoding="utf-8") as stream:
                         state = json.load(stream)
-                    self.assertTrue(state["published"],
-                                    "Socket was not globally published during startup failure: %r" % state)
+                    if not state["published"]:
+                        proc.terminate()
+                        child_out, child_err = proc.communicate(timeout=5)
+                        self.fail("Socket was not globally published during startup failure: %r\\n%s\\n%s"
+                                  % (state, child_out, child_err))
+
                     if kind == "rescue2":
                         self.assertFalse(state["flag"],
                                          "Rescue2 must still report UDP_OK=false")
