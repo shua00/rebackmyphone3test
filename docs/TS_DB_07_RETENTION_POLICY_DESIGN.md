@@ -5,7 +5,8 @@
 > 历史代码审计基线：生产分支 feature/lan-p2p-v2-only，HEAD 684d65c66b02847b0368051bcda628becfb89419（历史快照，非当前分支 HEAD）
 > 文件基线：LanChatStore.java 976899b9ad71e3a817455814eb155b6748e64308；TrackingService.java 8be30a62c67033284ff141fd04ce508866f11101；ChatActivity.java 51c0e7c3cb589d7e552584fe867e08cb98f24d25
 > Python 端基线：lan_p2p_core.py 4a88d97316b09e64662001592de1b902d457549c；chat.py a52f3fec6ee8e3d13955513bd99b5cc168c4c87c；server2.py 72b4709d5a78583af022e0e034a161dc44978d91；rescue2.py 80817b4dfb5b5e39d197c0d627440f62950abaab
-> 测试隔离分支 test/ts-db-06-storage-pressure 的上述三个文件 Blob 与生产基线完全一致。
+> 测试隔离分支 test/ts-db-06-storage-pressure 的上述三个文件 Blob 与生产基线完全一致。  
+> 2026-12-08 生产源文件复核：TrackingService.java、LanChatStore.java、ChatActivity.java、lan_p2p_core.py、chat.py、rescue2.py、server2.py 七个文件在当前生产权威分支仍与该历史基线 Blob 一致；这只证明文件内容一致，不证明外围调用方、测试或运行时行为已复核。
 
 ## 1. 目标与非目标
 
