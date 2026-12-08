@@ -894,14 +894,12 @@ public class TrackingServiceLifecycleTest {
             throws Exception {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
-        DatagramSocket ackSender = null;
+        DatagramSocket receiver = null;
         try {
             TrackingService service = controller.get();
             Thread startup = (Thread) field(service, "startupThread");
             if (startup != null) { startup.interrupt(); startup.join(1000L); }
 
-            LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
-            LanChatListenerRuntime runtime = (LanChatListenerRuntime) field(service, "lanChatListenerRuntime");
             Inet4Address siteLocalAddress = null;
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
             while (interfaces != null && interfaces.hasMoreElements() && siteLocalAddress == null) {
@@ -917,9 +915,11 @@ public class TrackingServiceLifecycleTest {
                     }
                 }
             }
-            assertNotNull("CI host must expose a site-local IPv4 address for authenticated ACK ingress",
-                    siteLocalAddress);
+            assertNotNull("CI host must expose a site-local IPv4 address", siteLocalAddress);
             final Inet4Address ackAddress = siteLocalAddress;
+
+            LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
+            LanChatListenerRuntime runtime = (LanChatListenerRuntime) field(service, "lanChatListenerRuntime");
             LanNetworkPath secondaryPath = LanNetworkPath.localInterfaceCandidate(
                     "test-fragment-continuation-revoke", ackAddress, 24, null);
             List<LanNetworkPath> completePlan = new ArrayList<>();
@@ -953,21 +953,22 @@ public class TrackingServiceLifecycleTest {
             assertNotNull(instance.socket());
             final LanChatListenerRuntime.Lease lease = runtime.get(fingerprint);
             assertNotNull(lease);
+            final LanChatDispatchContext ingressContext = LanChatDispatchContext.capture(
+                    runtime, lease.socket, fingerprint, lease.generation);
+            assertNotNull(ingressContext);
 
             final LanChatStore store = (LanChatStore) field(service, "lanChatStore");
             assertNotNull(store);
             Method getPeerId = TrackingService.class.getDeclaredMethod("getUniqueDeviceId");
             getPeerId.setAccessible(true);
             String localPeerId = (String) getPeerId.invoke(service);
-            Field secretField = TrackingService.class.getDeclaredField("RESCUE_SECRET");
-            secretField.setAccessible(true);
-            String secret = (String) secretField.get(null);
-            String senderId = "fragment-revoke-peer";
+            String senderId = "fragment-ack-peer";
             final String messageId = "fragment-revoke-" + System.nanoTime();
             long createdAtMs = System.currentTimeMillis();
-            String body = new String(new char[2701]).replace('\0', 'b');
+            String body = new String(new char[2701]).replace('\\0', 'b');
             List<LanP2pFragments.Fragment> fragments = LanP2pFragments.split(body);
-            assertTrue(fragments.size() > 1);
+            assertTrue("message must contain more than the first eight-fragment window",
+                    fragments.size() > 8);
             assertTrue(store.enqueueWithRecipientSnapshot(messageId, localPeerId, body,
                     createdAtMs, Collections.emptyMap()));
             android.content.ContentValues deadline = new android.content.ContentValues();
@@ -975,38 +976,32 @@ public class TrackingServiceLifecycleTest {
             assertTrue(store.getWritableDatabase().update("lan_outbox", deadline,
                     "message_id=?", new String[]{messageId}) == 1);
 
-            ackSender = new DatagramSocket(8887, ackAddress);
-            ackSender.setSoTimeout(700);
-            final DatagramSocket ackSocket = ackSender;
-            JSONObject ack = LanP2pProtocol.create(
-                    "chat.fragment.ack", senderId, "android", "android-main");
-            ack.put("target_peer_id", localPeerId);
-            ack.put("message_id", messageId);
-            ack.put("fragment_index", 7);
-            ack.put("status", "received");
-            byte[] payload = LanP2pProtocol.encode(ack, secret);
-            final DatagramPacket ackPacket = new DatagramPacket(payload, payload.length,
-                    ackAddress, 8888);
-
+            receiver = new DatagramSocket(8887, ackAddress);
+            receiver.setSoTimeout(700);
+            final DatagramSocket udpReceiver = receiver;
             final LanDispatchGate gate = (LanDispatchGate) field(service, "lanDispatchGate");
+            final Method processFragmentAck = TrackingService.class.getDeclaredMethod(
+                    "processAuthenticatedLanChatFragmentAck",
+                    String.class, String.class, InetAddress.class, int.class, int.class,
+                    LanChatStore.class, LanChatDispatchContext.class, long.class, boolean.class,
+                    Class.forName("com.example.devicefinder.TrackingService$AckIngressReceipt"));
+            processFragmentAck.setAccessible(true);
+
             assertTrue("the Path Write gate must be acquired for the race window",
                     gate.withPathWrites(Collections.singleton(version.pathIdentity), () -> {
                         try {
-                            ackSocket.send(ackPacket);
-                            long bitmapDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
-                            String bitmap = null;
-                            while (System.nanoTime() < bitmapDeadline) {
-                                bitmap = store.loadTargetFragmentAckBitmap(messageId, senderId);
-                                if (bitmap != null && bitmap.length() > 8 && bitmap.charAt(7) == '1') break;
-                                Thread.sleep(10L);
-                            }
+                            // The authenticated packet handler has already validated the frame
+                            // in its ingress tests. Invoke its production ACK processor here so
+                            // the continuation is queued while this Path Write gate is held.
+                            processFragmentAck.invoke(service, messageId, senderId, ackAddress,
+                                    8887, 7, store, ingressContext,
+                                    android.os.SystemClock.elapsedRealtime(), true, null);
+                            String bitmap = store.loadTargetFragmentAckBitmap(messageId, senderId);
                             assertNotNull("authenticated Fragment ACK bitmap must persist", bitmap);
                             assertTrue("eighth Fragment ACK bit must be durable",
                                     bitmap.length() > 8 && bitmap.charAt(7) == '1'
                                             && bitmap.substring(0, 7).matches("0{7}"));
 
-                            // Wait until the production continuation has completed Store reads
-                            // and is blocked at the final sender's Path read gate.
                             boolean reachedFinalGate = false;
                             long gateDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
                             while (System.nanoTime() < gateDeadline && !reachedFinalGate) {
@@ -1051,13 +1046,13 @@ public class TrackingServiceLifecycleTest {
 
             try {
                 DatagramPacket unexpected = new DatagramPacket(new byte[4096], 4096);
-                ackSender.receive(unexpected);
+                udpReceiver.receive(unexpected);
                 throw new AssertionError("revoked Listener Socket emitted a Fragment after final gate release");
             } catch (SocketTimeoutException expectedNoSend) {
                 // No Fragment datagram was emitted by the revoked Listener Socket.
             }
         } finally {
-            if (ackSender != null) ackSender.close();
+            if (receiver != null) receiver.close();
             controller.destroy();
         }
     }
