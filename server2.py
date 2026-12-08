@@ -5909,7 +5909,19 @@ def start_server():
         coordinator.request_shutdown("keyboard_interrupt")
     finally:
         report = coordinator.shutdown(timeout_seconds=7.5)
-        report["resources"] = dict(_SERVER_SHUTDOWN_DIAGNOSTICS)
+        resources = dict(_SERVER_SHUTDOWN_DIAGNOSTICS)
+        report["resources"] = resources
+        executor = resources.get("http_executor", {})
+        resources_still_alive = bool(
+            resources.get("threads_alive")
+            or resources.get("active_http_connections")
+            or resources.get("futures_remaining")
+            or executor.get("futures_pending")
+            or executor.get("workers_alive"))
+        if resources_still_alive:
+            report["timed_out"] = True
+            report["errors"] = tuple(report.get("errors", ())) + (
+                "resources:workers_or_connections_still_alive",)
         print("server2 shutdown report: " + json.dumps(report, sort_keys=True))
         signal.signal(signal.SIGTERM, previous_sigterm)
         _PROCESS_SHUTDOWN_COORDINATOR = None
