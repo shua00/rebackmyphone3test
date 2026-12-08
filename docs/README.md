@@ -3,6 +3,7 @@
 > 本文件是仓库 `docs/` 的总目录。用于快速了解文档用途、适用范围、证据性质和推荐阅读顺序。
 >
 > **仓库定位与权威边界：** 本仓库是隔离测试/候选验证仓库，不是生产当前状态的权威来源。本索引只描述当前测试分支中的文档和候选证据；全项目当前状态、生产分支、生产风险和生产授权以生产仓库 `shua00/rebackmyphone3` 的 `feature/lan-p2p-v2-only/docs/GOVERNANCE_MASTER.md` 为准。测试 CI 通过不代表生产代码已修复、已同步或已验收。
+> **跨仓库分支目录：** 两个仓库的分支关系、PR、历史候选和归档分类快照见[生产仓库 REPOSITORY_BRANCH_REGISTER.md](https://github.com/shua00/rebackmyphone3/blob/feature/lan-p2p-v2-only/docs/REPOSITORY_BRANCH_REGISTER.md)；该登记册只作盘点，不代表已删除或合并任何分支。
 >
 > **隔离证据记录要求：** 专题报告应明确生产 Baseline commit/Blob、测试仓库分支与 Candidate code SHA、精确 CI Run/attempt、成功/失败/skipped 的 Job 边界，以及 loopback/Robolectric/真机等证据层级。文档 HEAD 与被测代码 SHA 不同时必须分别记录。
 >
