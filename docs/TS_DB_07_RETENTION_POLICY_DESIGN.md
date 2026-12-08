@@ -1,15 +1,15 @@
 # TS-DB-07：SQLite 历史保留与清理策略审计
 
 > 日期：2026-12-02
-> 状态：IN_PROGRESS（只读调用链审计与候选策略；未批准实现）
-> 代码审计基线：生产分支 feature/lan-p2p-v2-only，HEAD 684d65c66b02847b0368051bcda628becfb89419
+> 状态：IN_PROGRESS（跨端历史保留策略仍为只读审计；Python Outbox 200 条/8 MiB/7 天 TTL 子候选已在隔离分支通过 CI，Run 46855931048 为 8/8 Jobs，等待独立审查；未获生产同步授权）
+> 历史代码审计基线：生产分支 feature/lan-p2p-v2-only，HEAD 684d65c66b02847b0368051bcda628becfb89419（历史快照，非当前分支 HEAD）
 > 文件基线：LanChatStore.java 976899b9ad71e3a817455814eb155b6748e64308；TrackingService.java 8be30a62c67033284ff141fd04ce508866f11101；ChatActivity.java 51c0e7c3cb589d7e552584fe867e08cb98f24d25
 > Python 端基线：lan_p2p_core.py 4a88d97316b09e64662001592de1b902d457549c；chat.py a52f3fec6ee8e3d13955513bd99b5cc168c4c87c；server2.py 72b4709d5a78583af022e0e034a161dc44978d91；rescue2.py 80817b4dfb5b5e39d197c0d627440f62950abaab
 > 测试隔离分支 test/ts-db-06-storage-pressure 的上述三个文件 Blob 与生产基线完全一致。
 
 ## 1. 目标与非目标
 
-目标是确认 Outbox、Inbox、Peer 与 SQLite 文件空间的真实清理入口和产品语义，提出不会破坏消息投递、去重、历史展示和收件人快照的最小策略。
+本专题已收敛为：在测试仓库隔离分支验证 Python LAN P2P Outbox 的容量与过期边界，目标与 Android 现有策略对齐（Pending 最多 200 条、正文总量 8 MiB、TTL 7 天）。Inbox/Peer/SQLite 文件空间仅保留为后续独立风险，不由本次 Outbox 候选自动承接。
 
 本阶段只读，不修改 Java、测试、数据库 Schema、协议或 UI；不新增自动清理任务、VACUUM、checkpoint 或后台线程。Robolectric 压力结果不能替代真机性能结论。
 
@@ -100,6 +100,6 @@
 
 ## 6. 当前结论
 
-TS-DB-07 已完成 Android 与 Python 两端 Outbox、Inbox/received_chat_messages、Peer 快照和 SQLite 空间维护入口的第一轮只读审计。最重要的修正是：Android Outbox 有用户确认的手动终态清理；Python Outbox 和两端接收去重表没有发现长期清理；Peer 历史身份参与固定收件人快照。
+本文件记录的历史审计确认：Android Outbox 有用户确认的手动终态清理；生产 Python Outbox 在该审计基线下没有容量/TTL；两端接收去重表没有发现长期清理；Peer 历史身份参与固定收件人快照。Python Outbox 200 条/8 MiB/7 天 TTL 候选已在独立测试分支完成隔离 CI（Run 46855931048，8/8 Jobs），生产代码未同步。
 
-状态仍为 IN_PROGRESS（read-only audit/design）。保留期限、去重墓碑期限、Peer 忘记语义尚未定稿；没有实施任何清理代码或数据库迁移。
+跨端历史保留策略整体仍为 IN_PROGRESS（read-only audit/design）。Python Outbox 子候选已隔离验证、等待独立审查；Inbox 去重墓碑、Peer 忘记语义、终态历史与 SQLite 空间维护尚未定稿。没有实施生产清理代码或数据库迁移。
