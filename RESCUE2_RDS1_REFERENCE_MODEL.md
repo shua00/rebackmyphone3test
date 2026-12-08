@@ -1,9 +1,9 @@
 # Rescue2 RDS-1 参考模型与仿真试点实施记录
 
-状态：首轮场景建设已收敛；C01—C13 场景记录、Python 参考模型与 Android Robolectric/SQLite 适配器测试已形成；C02 代码级缺陷已修复并通过自动化 CI。当前停止无边界扩展，转入试点总结、缺陷台账核对与多轮回归；逐项归因见 [RDS 缺陷台账](RESCUE2_RDS_DEFECT_LEDGER.md)  
+状态：首轮场景建设已收敛；C01—C13 场景记录、Python 参考模型与 Android Robolectric/SQLite 适配器测试已形成；C02 代码级缺陷已修复并通过自动化 CI。当前停止无边界扩展，转入试点总结、缺陷台账核对与多轮回归；逐项归因见 [RDS 缺陷台账](docs/RESCUE2_RDS_DEFECT_LEDGER.md)  
 日期：2026-11-30  
-关联契约：[RESCUE2_DIAGNOSTIC_SIMULATION_CONTRACT.md](RESCUE2_DIAGNOSTIC_SIMULATION_CONTRACT.md)  
-关联决策建议：[RESCUE2_RDS0_OPEN_DECISIONS.md](RESCUE2_RDS0_OPEN_DECISIONS.md)
+关联契约：[RESCUE2_DIAGNOSTIC_SIMULATION_CONTRACT.md](docs/RESCUE2_DIAGNOSTIC_SIMULATION_CONTRACT.md)  
+关联决策建议：[RESCUE2_RDS0_OPEN_DECISIONS.md](docs/RESCUE2_RDS0_OPEN_DECISIONS.md)
 
 ## 1. 本轮实现
 
