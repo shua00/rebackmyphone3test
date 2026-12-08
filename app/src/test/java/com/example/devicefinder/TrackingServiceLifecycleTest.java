@@ -14,9 +14,11 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -900,9 +902,26 @@ public class TrackingServiceLifecycleTest {
 
             LanPathLifecycle lifecycle = (LanPathLifecycle) field(service, "lanPathLifecycle");
             LanChatListenerRuntime runtime = (LanChatListenerRuntime) field(service, "lanChatListenerRuntime");
+            Inet4Address siteLocalAddress = null;
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements() && siteLocalAddress == null) {
+                NetworkInterface networkInterface = interfaces.nextElement();
+                if (!networkInterface.isUp() || networkInterface.isLoopback()) continue;
+                Enumeration<InetAddress> addresses = networkInterface.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress address = addresses.nextElement();
+                    if (address instanceof Inet4Address && address.isSiteLocalAddress()
+                            && !address.isLoopbackAddress()) {
+                        siteLocalAddress = (Inet4Address) address;
+                        break;
+                    }
+                }
+            }
+            assertNotNull("CI host must expose a site-local IPv4 address for authenticated ACK ingress",
+                    siteLocalAddress);
+            final Inet4Address ackAddress = siteLocalAddress;
             LanNetworkPath secondaryPath = LanNetworkPath.localInterfaceCandidate(
-                    "test-fragment-continuation-revoke",
-                    (Inet4Address) InetAddress.getByName("127.0.0.1"), 8, null);
+                    "test-fragment-continuation-revoke", ackAddress, 24, null);
             List<LanNetworkPath> completePlan = new ArrayList<>();
             LanPathLifecycle.Snapshot current = lifecycle.currentSnapshot();
             if (current != null) completePlan.addAll(current.paths());
@@ -956,7 +975,7 @@ public class TrackingServiceLifecycleTest {
             assertTrue(store.getWritableDatabase().update("lan_outbox", deadline,
                     "message_id=?", new String[]{messageId}) == 1);
 
-            ackSender = new DatagramSocket(8887, InetAddress.getByName("127.0.0.1"));
+            ackSender = new DatagramSocket(8887, ackAddress);
             ackSender.setSoTimeout(700);
             final DatagramSocket ackSocket = ackSender;
             JSONObject ack = LanP2pProtocol.create(
@@ -967,7 +986,7 @@ public class TrackingServiceLifecycleTest {
             ack.put("status", "received");
             byte[] payload = LanP2pProtocol.encode(ack, secret);
             final DatagramPacket ackPacket = new DatagramPacket(payload, payload.length,
-                    InetAddress.getByName("127.0.0.1"), 8888);
+                    ackAddress, 8888);
 
             final LanDispatchGate gate = (LanDispatchGate) field(service, "lanDispatchGate");
             assertTrue("the Path Write gate must be acquired for the race window",
