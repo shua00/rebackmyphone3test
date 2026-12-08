@@ -9118,7 +9118,7 @@ while True:rt.sleep(1)
                     if proc.poll() is None:proc.terminate()
                     proc.communicate(timeout=5)
 
-    def test_p0_5_startup_failure_keeps_published_socket_sendable_during_backoff(self):
+    def test_p0_5_published_socket_is_sendable_before_listener_readiness(self):
         import shutil, socket, json
         from lan_p2p_core import decode_packet
         repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
