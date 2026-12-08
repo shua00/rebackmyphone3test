@@ -37,7 +37,7 @@
 | TS-DB-02 | Service 销毁与延迟任务重新入队/执行器关闭竞态 | 低（动态边界待验证） | E2：核对销毁顺序、Scheduler/执行器关闭、各类任务拒绝处理及 Fragment ACK 提交拒绝后的状态清理 | NO CONFIRMED DEFECT (static audit)；Handler postDelayed 检查与提交之间窗口待动态验证 | T1 |
 | TS-DB-03 | Store 引用发布/清空、旧新 Service helper 交叠及 Listener 退出边界 | 中（边界待验证） | E2：lanChatStore 为 volatile；LAN DB 执行器/Scheduler drain 后清空引用并 close；reportExecutor 无直接 Store 引用 | NO CONFIRMED DEFECT (static audit)；DB-LC-01 listener thread join 超时后是否仍处于同步 DB 操作待动态验证 | T1 |
 | TS-DB-04 | Outbox/ACK/Inbox/Fragment SQLite 事务原子性与崩溃恢复 | 中（故障注入未做） | E2：检查 enqueue/recipient snapshot、ACK、Inbox persist-before-ACK、fragment assemble/commit/ACK 事务及幂等路径 | NO CONFIRMED DEFECT (static audit)；断电、强杀进程、磁盘写失败未验证 | T1/T3 |
-| TS-DB-05 | Android/Python Outbox、接收去重表与 Peer 历史长期增长 | 高 | E2：Android Outbox 有待发送硬上限/7d TTL、终态仅手动清理；Python Outbox 无行数/正文上限、无 TTL/清理；两端接收去重表无清理；Peer 历史行参与收件人快照 | CONFIRMED (static audit)；跨端长期存储增长风险 | T3 |
+| TS-DB-05 | Android/Python Outbox、接收去重表与 Peer 历史长期增长 | 高 | E2：Android Outbox 有待发送硬上限/7d TTL、终态仅手动清理；生产 Python 历史基线 Outbox 无行数/正文上限、无 TTL/清理；两端接收去重表无清理；Peer 历史行参与收件人快照 | CONFIRMED（历史生产基线静态审计）；后续隔离候选见 TS-DB-07 / TEST_EVIDENCE_REGISTER | T3 |
 | TS-DB-06 | Android LanChatStore 长期运行/存储压力验证 | 中 | E3：隔离分支 Run 46833148923 completed/success，8/8 Jobs；Android Robolectric 覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 上限/TTL；不覆盖 Python DB | VERIFIED (isolated automated CI, Android only)；生产同步、真机与 Python 压力验证未执行 | T3 |
 | TS-DB-07 | Android/Python 多端历史保留、去重墓碑、Peer 身份/路由缓存及 SQLite 空间策略 | 中（设计进行中） | E2：已核对 Android 手动 Outbox 清理、Python Outbox 无 TTL、Android/Python 接收去重表无清理、Peer 历史快照与 30min 分片惰性清理边界 | IN_PROGRESS (read-only audit/design)；跨端保留期限与最小清理方案待定 | T3 |
 | TS-RES-01 | WifiLock 延迟释放任务可能释放后续任务持有的锁 | 中 | E1；需确认引用计数、获取/释放路径 | NEEDS_REVALIDATION | T1 |
