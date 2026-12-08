@@ -8729,7 +8729,12 @@ def controlled_sleep(seconds):
     if mode in ("send", "publish-failure", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
         with open(marker, "w") as f:
             json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
+                       "published_index": next((i for i, item in enumerate(created)
+                                                if m.UDP_LISTENER_SOCKET is item), None),
+                       "created_count": len(created),
+                       "created_closed": [item.closed for item in created],
                        "old_fd": created[0].fileno(),
+                       "current_socket": repr(m.UDP_LISTENER_SOCKET),
                        "flag": getattr(m, "UDP_LISTENING",
                                        getattr(m, "UDP_OK", None))}, f)
         deadline = rt.time() + 15
