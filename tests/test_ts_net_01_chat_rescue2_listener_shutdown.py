@@ -446,6 +446,11 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                 self.wfile.write(b"ok")
                 Path("handler-finished").touch()
             rescue2.LogReceiver.do_GET = held_get
+            original_server_close = rescue2.ThreadingHTTPServer.server_close
+            def tracked_server_close(self):
+                Path("server-close-entered").touch()
+                return original_server_close(self)
+            rescue2.ThreadingHTTPServer.server_close = tracked_server_close
             rescue2._run_service()
         """
         with tempfile.TemporaryDirectory(prefix="ts-net-rescue-active-http-") as tmp:
@@ -473,9 +478,15 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                     self.assertTrue(self._wait(lambda: Path(tmp, "handler-started").exists()),
                                     "Rescue2 active HTTP handler did not start")
                     proc.send_signal(signal.SIGTERM)
-                    time.sleep(0.2)
+                    self.assertTrue(self._wait(lambda: Path(tmp, "server-close-entered").exists()),
+                                    "Rescue2 did not reach HTTP server_close during shutdown")
+                    deadline = time.monotonic() + 1.0
+                    while (proc.poll() is None
+                           and not Path(tmp, "handler-finished").exists()
+                           and time.monotonic() < deadline):
+                        time.sleep(0.02)
                     self.assertIsNone(proc.poll(),
-                                      "Rescue2 exited while its active daemon HTTP handler was unfinished")
+                                      "Rescue2 exited after server_close while active HTTP handler was unfinished")
                     Path(tmp, "release-handler").touch()
                     self.assertEqual(0, proc.wait(timeout=8),
                                      "Rescue2 did not exit after active HTTP handler completed")
