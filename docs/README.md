@@ -22,6 +22,7 @@
 | 6 | [AUTOMATED_SIMULATION_TESTING_GUIDE.md](AUTOMATED_SIMULATION_TESTING_GUIDE.md) | 项目级仿真测试规范、三层验证体系和 CI 纪律 | 开发/维护自动化测试 |
 | 7 | [AUTOMATED_SIMULATION_ENGINEERING_PRACTICE.md](AUTOMATED_SIMULATION_ENGINEERING_PRACTICE.md) | T1—T5 仿真试点复盘、重要问答、归因方法、资源统计和跨环境部署实践 | 复用仿真经验、建设工程资产 |
 | 8 | [LAN_P2P_REAL_DEVICE_ACCEPTANCE_PLAN.md](LAN_P2P_REAL_DEVICE_ACCEPTANCE_PLAN.md) | T1—T5 后的真实设备验收步骤和证据要求 | **仅在明确授权启动真机验收后**使用 |
+| 9 | [TEST_EVIDENCE_REGISTER.md](TEST_EVIDENCE_REGISTER.md) | 跨专题隔离验证证据登记册：区分生产 Baseline、Candidate 被测代码 SHA、当前分支 HEAD、精确 Actions Run、后续文档提交与证据边界 | 核对隔离 CI、候选分支和专题证据时优先使用 |
 
 ## 1.1 项目级工程方法与讨论档案
 
