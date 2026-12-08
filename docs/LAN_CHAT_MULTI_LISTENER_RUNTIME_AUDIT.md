@@ -1,6 +1,8 @@
 # LAN Chat 多 Listener 运行时审计（2026-11-27）
 
-状态：**批次 B 的 secondary Listener 运行时代码已接入并通过 CI；批次 C 正在进行 ingress/ACK/业务分发闭环审计。** CI 不等于 OEM 热点可达或真机拓扑验收。
+> 历史审计快照：本文“批次 B 已接入 / 批次 C 正在进行”只表示 2026-11-27 的阶段状态，不代表当前 Listener 实现或当前授权。当前实现、风险和下一步以生产 GOVERNANCE_MASTER.md、LAN_P2P_V2_IMPLEMENTATION_PROGRESS.md 及最新 TS-NET-01 专项记录为准。
+
+历史状态（2026-11-27）：批次 B 的 secondary Listener 运行时代码已接入并通过 CI；当时批次 C 正在进行 ingress/ACK/业务分发闭环审计。CI 不等于 OEM 热点可达或真机拓扑验收。
 
 审计基线：`feature/lan-p2p-v2-only`，commit `94d502595464282b0a0d3407dc4a88dd8cab11c1`。
 
