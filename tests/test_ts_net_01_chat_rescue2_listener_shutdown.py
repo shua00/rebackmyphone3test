@@ -259,5 +259,153 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
                         proc.wait(timeout=5)
 
 
+    def test_chat_sigterm_drains_active_http_handler_and_real_recovery_worker(self):
+        tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
+        script = """
+            import os, sys, time
+            from pathlib import Path
+            sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+            import chat
+            chat.WEB_PORT = int(os.environ["TS_NET_TCP"])
+            chat.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            chat.CHAT_DB = os.path.join(os.environ["TS_NET_TMP"], "chat-active-http.sqlite3")
+            chat.is_server2_running = lambda: False
+            chat.send_startup_peer_beacon = lambda *a, **k: False
+            chat.get_subnet_broadcasts = lambda: ()
+
+            original_start = chat._start_v2_recovery_retry_worker
+            def start_real_recovery_worker():
+                original_start()
+                Path("recovery-started").touch()
+            chat._start_v2_recovery_retry_worker = start_real_recovery_worker
+
+            def held_get(self):
+                Path("handler-started").touch()
+                deadline = time.monotonic() + 8.0
+                while not Path("release-handler").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+                Path("handler-finished").touch()
+            chat.RequestHandler.do_GET = held_get
+            chat._run_service()
+        """
+        with tempfile.TemporaryDirectory(prefix="ts-net-chat-active-http-") as tmp:
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_REPO_ROOT": str(ROOT),
+                "TS_NET_TMP": tmp,
+                "TS_NET_TCP": str(tcp),
+                "TS_NET_UDP": str(udp),
+            })
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", textwrap.dedent(script)],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                client = None
+                try:
+                    self.assertTrue(self._wait(lambda: not self._can_bind(tcp, socket.SOCK_STREAM)),
+                                    "chat HTTP listener did not bind")
+                    self.assertTrue(self._wait(lambda: not self._can_bind(udp, socket.SOCK_DGRAM)),
+                                    "chat UDP listener did not bind")
+                    self.assertTrue(self._wait(lambda: Path(tmp, "recovery-started").exists()),
+                                    "chat real Recovery Worker did not start")
+                    client = socket.create_connection(("127.0.0.1", tcp), timeout=3)
+                    client.sendall(b"GET /held HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n")
+                    self.assertTrue(self._wait(lambda: Path(tmp, "handler-started").exists()),
+                                    "chat active HTTP handler did not start")
+                    proc.send_signal(signal.SIGTERM)
+                    time.sleep(0.2)
+                    self.assertIsNone(proc.poll(),
+                                      "chat exited before its active synchronous HTTP handler returned")
+                    Path(tmp, "release-handler").touch()
+                    self.assertEqual(0, proc.wait(timeout=8),
+                                     "chat did not finish shutdown after active HTTP handler returned")
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    self.assertIn("handler-finished", output) if False else None
+                    self.assertTrue(Path(tmp, "handler-finished").exists(),
+                                    "chat active HTTP handler did not finish")
+                    report_line = next(line for line in output.splitlines()
+                                       if line.startswith("chat.py shutdown report: "))
+                    import json
+                    report = json.loads(report_line.split(": ", 1)[1])
+                    self.assertFalse(report["threads"]["recovery_worker"]["alive_after_join"])
+                    self.assertTrue(self._wait(lambda: self._can_bind(tcp, socket.SOCK_STREAM)))
+                    self.assertTrue(self._wait(lambda: self._can_bind(udp, socket.SOCK_DGRAM)))
+                finally:
+                    if client is not None:
+                        client.close()
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+    def test_rescue2_sigterm_stops_real_recovery_worker(self):
+        tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
+        script = """
+            import builtins, os, sys, threading
+            from pathlib import Path
+            sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+            import rescue2
+            rescue2.LOG_PORT = int(os.environ["TS_NET_TCP"])
+            rescue2.UDP_PORT = int(os.environ["TS_NET_UDP"])
+            rescue2._CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "rescue-real-worker.sqlite3")
+            rescue2._DIAG_LOG_PATH = os.path.join(os.environ["TS_NET_TMP"], "rescue-real-worker.log")
+            rescue2.send_startup_peer_beacon = lambda *a, **k: False
+            rescue2.directed_broadcast_addresses = lambda paths: ()
+            rescue2.enumerate_ipv4_paths = lambda: ()
+            rescue2.get_subnet_broadcast = lambda: None
+            rescue2.is_termux = lambda: False
+            rescue2._restore_chat_history = lambda: []
+            builtins.input = lambda prompt="": threading.Event().wait(30) or "0"
+            original_start = rescue2._start_v2_recovery_retry_worker
+            def start_real_recovery_worker():
+                original_start()
+                Path("recovery-started").touch()
+            rescue2._start_v2_recovery_retry_worker = start_real_recovery_worker
+            rescue2._run_service()
+        """
+        with tempfile.TemporaryDirectory(prefix="ts-net-rescue-real-worker-") as tmp:
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_REPO_ROOT": str(ROOT),
+                "TS_NET_TMP": tmp,
+                "TS_NET_TCP": str(tcp),
+                "TS_NET_UDP": str(udp),
+            })
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", textwrap.dedent(script)],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                try:
+                    self.assertTrue(self._wait(lambda: not self._can_bind(tcp, socket.SOCK_STREAM)),
+                                    "Rescue2 HTTP listener did not bind")
+                    self.assertTrue(self._wait(lambda: not self._can_bind(udp, socket.SOCK_DGRAM)),
+                                    "Rescue2 UDP listener did not bind")
+                    self.assertTrue(self._wait(lambda: Path(tmp, "recovery-started").exists()),
+                                    "Rescue2 real Recovery Worker did not start")
+                    proc.send_signal(signal.SIGTERM)
+                    self.assertEqual(0, proc.wait(timeout=8),
+                                     "Rescue2 did not exit after SIGTERM")
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    report_line = next(line for line in output.splitlines()
+                                       if line.startswith("rescue2 shutdown report: "))
+                    import json
+                    report = json.loads(report_line.split(": ", 1)[1])
+                    self.assertFalse(report["threads"]["recovery_worker"]["alive_after_join"])
+                    self.assertTrue(self._wait(lambda: self._can_bind(tcp, socket.SOCK_STREAM)))
+                    self.assertTrue(self._wait(lambda: self._can_bind(udp, socket.SOCK_DGRAM)))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+
+
 if __name__ == "__main__":
     unittest.main()
