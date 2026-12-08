@@ -1,3 +1,4 @@
+import hashlib
 import ast
 import os
 import subprocess
@@ -8738,7 +8739,9 @@ if mode in ("send", "generation", "challenge-generation", "fragment-generation",
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
     if kind in ("chat.py", "rescue2", "server2"):
         # All three process listeners now use interruptible Event waits for retry backoff.
-        m._PROCESS_SHUTDOWN_EVENT.wait = controlled_sleep
+        shutdown_event = getattr(m, "_PROCESS_SHUTDOWN_EVENT", None)
+        if shutdown_event is not None:
+            shutdown_event.wait = controlled_sleep
 if mode in ("race", "generation"):
     original_claim = m._claim_chat_message
     def blocked_claim(*a, **k):
@@ -8908,7 +8911,7 @@ while True:
     def test_p0_1_real_dispatcher_endpoint_overwrite_race_all_services(self):
         import shutil
         from lan_p2p_core import encode_packet
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code = self._listener_child_code()
         for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
             with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
@@ -9154,7 +9157,7 @@ while True:rt.sleep(1)
         import socket
         from lan_p2p_core import encode_packet, remember_peer_challenge
 
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code = self._listener_child_code()
         for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
             with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
@@ -9271,7 +9274,7 @@ while True:rt.sleep(1)
         import socket
         from lan_p2p_core import encode_packet, remember_peer_challenge
 
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code = self._listener_child_code()
         for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
             with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
@@ -9351,7 +9354,7 @@ while True:rt.sleep(1)
             load_incoming_chat_fragments,
         )
 
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code = self._listener_child_code()
         for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
             with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
@@ -9463,7 +9466,7 @@ while True:rt.sleep(1)
         import socket
         from lan_p2p_core import decode_packet, encode_packet, fragment_chat_message
 
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code = self._listener_child_code()
         for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
             with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
@@ -9542,3 +9545,49 @@ while True:rt.sleep(1)
                     if proc.poll() is None:
                         proc.terminate()
                     proc.communicate(timeout=5)
+
+
+class PythonProductionBaselineHarnessTests(unittest.TestCase):
+    """Run the existing P0 service characterization matrix against pinned production sources."""
+
+    def test_p0_characterization_against_exact_production_baseline(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        fixture_path = repo_root / "tests" / "fixtures" / "ts_net_01_python_baseline.json"
+        manifest = json.loads(fixture_path.read_text(encoding="utf-8"))
+        self.assertEqual("shua00/rebackmyphone3", manifest["source_repository"])
+        self.assertEqual("feature/lan-p2p-v2-only", manifest["source_branch"])
+        self.assertEqual("1570d632f6be86a7895ad95b401b49706b90c13e",
+                         manifest["source_commit"])
+
+        baseline_root = Path(tempfile.mkdtemp(prefix="ts-net-01-prod-baseline-"))
+        try:
+            for relative_path, entry in manifest["files"].items():
+                data = entry["content"].encode("utf-8")
+                git_blob = hashlib.sha1(
+                    b"blob " + str(len(data)).encode("ascii") + b"\\0" + data
+                ).hexdigest()
+                self.assertEqual(entry["blob_sha"], git_blob,
+                                 "production baseline blob mismatch: " + relative_path)
+                destination = baseline_root / relative_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+
+            env = os.environ.copy()
+            env["TS_NET_SOURCE_ROOT"] = str(baseline_root)
+            env["PYTHONPATH"] = os.pathsep.join(
+                [str(baseline_root), str(repo_root), env.get("PYTHONPATH", "")]
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "unittest", "-v",
+                 "test_lan_p2p_core.PythonRealServiceP0IngressLeaseAuditTests"],
+                cwd=str(repo_root / "tests"),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(0, result.returncode, result.stdout[-24000:])
+            self.assertIn("Ran ", result.stdout)
+        finally:
+            shutil.rmtree(baseline_root, ignore_errors=True)
