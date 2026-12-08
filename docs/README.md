@@ -15,6 +15,8 @@
 
 | 顺序 | 文档 | 作用 | 何时阅读 |
 |---:|---|---|---|
+| 0.5 | [双仓库文档总目录（生产仓库）](https://github.com/shua00/rebackmyphone3/blob/feature/lan-p2p-v2-only/docs/DOCUMENT_CATALOG_P4-18.md) | 跨仓库文档名称、用途、仓库范围和权威边界总目录；生产治理状态仍以 GOVERNANCE_MASTER 为准 | 查找专题文档或确认应使用生产版/测试版时阅读 |
+| 0.6 | [P4-17 文档差异清单（生产仓库）](https://github.com/shua00/rebackmyphone3/blob/feature/lan-p2p-v2-only/docs/DOCUMENT_INVENTORY_P4-17_REFRESH_2026-12-08.md) | 指定工作分支文档文件树与差异快照；不替代本仓库 TEST_EVIDENCE_REGISTER | 核对两仓库文档差异时阅读 |
 | 1 | [LAN_P2P_V2_IMPLEMENTATION_PROGRESS.md](LAN_P2P_V2_IMPLEMENTATION_PROGRESS.md) | 本测试分支所记录的 LAN P2P V2 技术进展、候选验证与 CI 证据；不作为生产当前状态权威来源 | 接续本测试分支的专题验证时阅读；生产状态先查生产治理总控 |
 | 2 | [LAN_P2P_TODO.md](LAN_P2P_TODO.md) | 测试仓库中的长期技术/验收 backlog 副本，不是生产当前执行顺序或授权；生产优先级以治理总控为准 | 规划隔离候选任务时参考，执行前核对生产治理门槛 |
 | 3 | [LAN_P2P_ACCEPTANCE_MATRIX.md](LAN_P2P_ACCEPTANCE_MATRIX.md) | 完整验收标准矩阵，约束最终验收不能遗漏或降级 | 修改功能、回归和验收前 |
