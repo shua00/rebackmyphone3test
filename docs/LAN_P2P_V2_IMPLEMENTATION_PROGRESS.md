@@ -2476,3 +2476,12 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 测试构造迭代中的失败已定位为测试问题：错误继承 final Store、误用 void gate API、字符转义、loopback 地址不满足 continuation 前置条件及 ACK bitmap 等待索引不一致；最终提交均已修正，最终 CI 全绿。生产运行时代码、协议、SQLite schema、依赖和 CI workflow 均未修改。
 - 当前结论：Fragment continuation 已通过初始 context 检查并完成 Store 读取后，若在最终发送 gate 等待期间撤销 Owner/Lease，旧 Socket 实际发送 0 个数据报，子项 ISOLATED_VERIFIED。这不关闭 TS-NET-01 整体，也不代表真实 Android OEM/物理 LAN 已验收；Stage 0 仍 IN_PROGRESS / DRAFT / NOT EXIT。
 - 下一步继续核对 ACK Receipt 与最终 Chat ACK 权限分离、跨路径/多 Listener 组合及其余 Stage 0 审计线；Stage 0 Exit 后先 Framework Design Freeze，再 Implementation。
+
+
+## 2026-12-08：ACK Receipt 消息级持久化与旧 Listener 发送权分离
+
+- 复核生产 AckIngressReceipt：匹配 messageId、peerId、ackType、fragmentIndex、Socket、Path Fingerprint、Listener Generation、Resource Lease ID、endpoint 和 RouteBinding；它只为已接受的消息级 ACK mutation 提供有限凭证，不授权 peer-wide route promotion 或旧 Socket UDP send。
+- 既有 TrackingServicePeerChallengeHandlerTest.authenticatedAcksQueuedBeforeSamePathRebindPersistWithoutOldSocketAuthority 使用真实 HMAC Fragment ACK / chat.ack 与生产 packet handler：两类 ACK 入队后撤销旧 Owner/Lease，再注册同路径替代 Listener；释放 ACK executor 后 Fragment bitmap 与 final target ACK 均成功持久化，旧 CountingDatagramSocket.sendCalls=0，replacement Context 仍 current；另有新 Context 正向控制。
+- TrackingServiceLifecycleTest.destroyDrainsAcceptedAuthenticatedFragmentBeforeClosingStoreAndSuppressesFinalAck 独立证明已接受 Fragment 持久化可 drain 完成，而 Service Epoch/ingress Lease 撤销后最终 chat.ack 被抑制。
+- 上述测试与 Fragment continuation final sender gate 竞态测试均在 SHA 0fc925052d9453de9e2514ef855e3412878734e2 的 Run [47955769174](https://github.com/shua00/rebackmyphone3test/actions/runs/47955769174) 中通过；8/8 Jobs success。
+- 结论：ACK Receipt 的持久化权限与旧 Listener 的发送权限严格分离；该项 ISOLATED_VERIFIED。生产运行时代码未修改，TS-NET-01 与 Stage 0 仍 IN_PROGRESS / DRAFT / NOT EXIT。
