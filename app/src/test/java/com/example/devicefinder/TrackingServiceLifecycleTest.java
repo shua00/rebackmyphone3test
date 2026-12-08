@@ -978,7 +978,7 @@ public class TrackingServiceLifecycleTest {
                             String bitmap = null;
                             while (System.nanoTime() < bitmapDeadline) {
                                 bitmap = store.loadTargetFragmentAckBitmap(messageId, senderId);
-                                if (bitmap != null && bitmap.length() > 1 && bitmap.charAt(0) == '1') break;
+                                if (bitmap != null && bitmap.length() > 8 && bitmap.charAt(7) == '1') break;
                                 Thread.sleep(10L);
                             }
                             assertNotNull("authenticated Fragment ACK bitmap must persist", bitmap);
