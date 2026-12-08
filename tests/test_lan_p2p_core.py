@@ -9566,7 +9566,7 @@ class PythonProductionBaselineHarnessTests(unittest.TestCase):
             for relative_path, entry in manifest["files"].items():
                 data = entry["content"].encode("utf-8")
                 git_blob = hashlib.sha1(
-                    b"blob " + str(len(data)).encode("ascii") + b"\\0" + data
+                    b"blob " + str(len(data)).encode("ascii") + b"\0" + data
                 ).hexdigest()
                 self.assertEqual(entry["blob_sha"], git_blob,
                                  "production baseline blob mismatch: " + relative_path)
