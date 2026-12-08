@@ -1,6 +1,7 @@
 # 项目级低资源、事件驱动与可靠通信设计原则
 
 状态：**架构原则基线 / 用于后续审计与分阶段实施；不是实现完成声明。**  
+> 治理门槛（2026-12-08）：Stage 0 为 `IN_PROGRESS / NOT PASSED / NOT EXIT`；退出前生产运行时代码、测试、协议、schema 和依赖保持只读；退出后先完成 Framework Design Freeze。本文件不单独授权实施。  
 适用范围：整个项目（Android、Python 服务、LAN P2P、Rescue2 / Server2、设备感知与后续传输模块）。  
 关联文档：
 - `docs/UNIFIED_NETWORK_AWARENESS_AND_ADAPTIVE_ROUTING.md`
