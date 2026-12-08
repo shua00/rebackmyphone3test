@@ -203,6 +203,12 @@ if __name__ == "__main__":
             builtins.input = lambda prompt="": threading.Event().wait(30) or "0"
 
             dispatcher = rescue2._V2_PACKET_DISPATCHER
+            original_request = rescue2.ProcessShutdownCoordinator.request_shutdown
+            def tracked_request(self, reason="requested"):
+                with open("shutdown-requests.log", "a", encoding="utf-8") as handle:
+                    handle.write(str(reason) + "\\n")
+                return original_request(self, reason)
+            rescue2.ProcessShutdownCoordinator.request_shutdown = tracked_request
             original_drain = dispatcher.drain
             def held_drain(timeout_seconds=1.0):
                 Path("drain-entered").touch()
@@ -236,9 +242,10 @@ if __name__ == "__main__":
                     self.assertTrue(self._wait(lambda: Path(tmp, "drain-entered").exists()),
                                     "first SIGTERM did not enter coordinator drain")
                     proc.send_signal(signal.SIGTERM)
-                    # Keep the child inside the instrumented drain long enough
-                    # for Python to dispatch the second signal before release.
-                    time.sleep(0.25)
+                    self.assertTrue(self._wait(
+                        lambda: Path(tmp, "shutdown-requests.log").exists()
+                        and len(Path(tmp, "shutdown-requests.log").read_text(encoding="utf-8").splitlines()) >= 2),
+                        "second SIGTERM was not dispatched to the shutdown handler")
                     Path(tmp, "release-drain").touch()
                     code = proc.wait(timeout=8)
                     output = log_path.read_text(encoding="utf-8", errors="replace")
