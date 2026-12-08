@@ -9190,7 +9190,7 @@ while True:rt.sleep(1)
     def test_p0_4_old_dispatcher_tasks_finish_persistence_after_listener_rebind(self):
         import shutil, socket
         from lan_p2p_core import encode_packet
-        repo_root=Path(__file__).resolve().parents[1]
+        repo_root=Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
         child_code=self._listener_child_code()
         for filename,kind,db_name,port_name,scope in self.SERVICE_CASES:
             with self.subTest(service=kind),tempfile.TemporaryDirectory() as td:
