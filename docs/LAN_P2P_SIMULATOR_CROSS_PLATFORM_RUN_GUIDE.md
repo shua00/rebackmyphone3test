@@ -123,7 +123,7 @@ python tools/run_unittest_report.py --start-dir tests --pattern test_lan_p2p_thr
 
 最终结果（补充核验，2026-11-30）：Push Run `46360121483` 与 PR Run `46360127794` 均已 `completed/success`，两条完整 Workflow 的 Linux/Windows 三节点仿真、默认报告、`--profile-memory`、Python 验证、Windows Socket Binding、Android 变更检测及 APK Build 全部成功。完整工作流结论与矩阵 Job 结论现已闭环。
 
-## 12. 下一步
+## 12. 初版下一步建议（2026-11-30，后续已复核）
 
 1. 在用户本地 Windows/Linux 环境按统一报告命令执行，单独记录本地证据。
 2. 选择性运行 `--profile-memory`，评估测量开销及指标对定位问题的实际价值。
@@ -131,7 +131,7 @@ python tools/run_unittest_report.py --start-dir tests --pattern test_lan_p2p_thr
 4. 将统一报告入口推广到第二个适合仿真的业务模块前，先核实该模块测试发现边界与依赖；不复制业务模型或改变模型语义。
 
 
-## 12. 完整 Workflow 最终验收补充（2026-11-30）
+## 13. 完整 Workflow 最终验收补充（2026-11-30）
 
 - 重新核查提交 `3338da5da01c0a1f3330d85f7c3374d75918f353` 对应 Push Run [46360121483](https://github.com/shua00/rebackmyphone3/actions/runs/46360121483) 与 PR Run [46360127794](https://github.com/shua00/rebackmyphone3/actions/runs/46360127794)，两条均为 `completed/success`，`head_sha` 均与该提交一致。
 - 两条 Run 的 Linux/Windows 三节点仿真矩阵、默认统一报告步骤、独立 `--profile-memory` 步骤、Python 验证、Windows Socket Binding、Android 变更检测和 APK Build 全部 `completed/success`。
@@ -139,7 +139,7 @@ python tools/run_unittest_report.py --start-dir tests --pattern test_lan_p2p_thr
 - 较早的资源指标提交 `8eefee8dce7cd5893b0e117c1a07b4494483ef4d` 对应 PR Run `46360022970` 也已最终 `completed/success`，包括 APK Build。
 - 该证据只覆盖 GitHub-hosted Linux/Windows Runner 与 CI APK 构建；用户本地 Windows/Linux、macOS、Docker 和 Android 真机网络验收仍未因此获得验证。
 
-## 13. 下一步
+## 14. 后续环境与资源采集建议（2026-11-30 复核）
 
 1. 在用户本地 Windows/Linux 环境按统一报告命令执行，单独记录本地证据。
 2. RSS 采样暂缓：当前三节点用例仅 38 项、默认运行约为几十毫秒，短时高频采样会显著扰动被测对象，低频采样又可能漏掉瞬时峰值；待更长时间或更高内存负载的测试场景出现后再评估。
@@ -147,7 +147,7 @@ python tools/run_unittest_report.py --start-dir tests --pattern test_lan_p2p_thr
 4. macOS、Docker 仍未实测；不得把 GitHub-hosted Runner 结果外推到这些环境。
 
 
-## 14. RSS 采样决策（2026-11-30）
+## 15. RSS 采样决策（2026-11-30）
 
 当前不为三节点仿真报告入口增加 RSS 采样，理由如下：
 
