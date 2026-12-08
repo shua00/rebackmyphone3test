@@ -610,6 +610,10 @@ def start_log_receiver():
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         server = ThreadingHTTPServer(("0.0.0.0", LOG_PORT), LogReceiver)
+        # Keep active upload/report handlers joinable; server_close() must not
+        # silently abandon daemon request threads during process shutdown.
+        server.daemon_threads = False
+        server.block_on_close = True
         server.timeout = 0.5
         _LOG_HTTP_SERVER = server
         if _PROCESS_SHUTDOWN_EVENT.is_set():
