@@ -1,20 +1,20 @@
 # TrackingService 核心基座实施进度与跨对话接续记录
 
 > 建立日期：2026-12-01  
-> 本文件是 TrackingService 专题的唯一进度接续入口。每批结束、CI 结果变化、审计基线变化或准备中断前更新。  
+> 本文件是 2026-12-01 起形成的 TrackingService 历史专题进度记录，不是当前生产或测试分支的唯一状态入口。生产全局状态以生产仓库 `GOVERNANCE_MASTER.md` 为准；隔离候选 SHA/CI 以测试仓库 `TEST_EVIDENCE_REGISTER.md` 为准。  
 > 文档语言：中文；类名、方法名、协议字段、分支名、SHA、CI Run 保留原样。  
-> 当前阶段：TS-DB-07 清理策略只读审计/设计；TS-DB-01～06 记录链已补齐  
-> 当前生产代码修改授权：TS-RES-01/02 历史批次已按授权完成；当前 TS-DB-07 仅只读审计/设计，未获生产清理代码授权。
+> 本文件最后集中更新于 2026-12-02；其中阶段状态和候选记录均按各自日期理解，不代表当前 TS-DB-07 整体状态。  
+> 本文中的生产修改授权文字仅是对应历史批次记录，不构成当前授权；任何生产变更均以生产治理总控中的最新明确授权为准。
 
 ---
 
-## 1. 当前实时基线
+## 1. 历史生产基线快照（2026-12-01）
 
 | 项目 | 当前值 |
 |---|---|
 | 仓库 | `shua00/rebackmyphone3` |
 | 分支 | `feature/lan-p2p-v2-only` |
-| 建档时 HEAD | `a5b4e36be4a02fe3b1bd460252f423ba82a34566` |
+| 建档时生产 HEAD（历史快照） | `a5b4e36be4a02fe3b1bd460252f423ba82a34566` |
 | HEAD 提交说明 | `Record R-03 full CI success` |
 | TrackingService 路径 | `app/src/main/java/com/example/devicefinder/TrackingService.java` |
 | TrackingService Blob SHA | `8be30a62c67033284ff141fd04ce508866f11101` |
@@ -142,7 +142,7 @@
 | TS-DB-04 SQLite 事务原子性 | Outbox+recipient snapshot、ACK、Inbox persist-before-ACK、Fragment assemble/commit/ACK 的事务和幂等路径已静态核对 | NO CONFIRMED DEFECT (static audit) | 断电/强杀进程/磁盘写失败故障注入尚未执行 |
 | TS-DB-05 长期存储增长 | Android Outbox 有待发送硬上限/7 天 TTL、终态仅手动清理；Python Outbox 无待发送行数/正文上限、无 TTL/清理；Android Inbox 与 Python received_chat_messages 无清理；Peer 历史行参与收件人快照 | CONFIRMED (static audit) | 由 TS-DB-07 完成跨端容量、保留期限、去重墓碑与 Peer 身份策略设计 |
 | TS-DB-06 存储压力验证 | 测试仓库隔离分支 test/ts-db-06-storage-pressure；Run 46833148923，8/8 Jobs 成功；Android Robolectric 覆盖 Outbox 600、Inbox 800、Peer 300、Fragment 32 会话上限/TTL；未覆盖 Python DB | VERIFIED (isolated automated CI, Android only) | 生产/真机长期运行、设备性能与 Python DB 压力未验收；Robolectric 数字不可当作手机性能结论 |
-| TS-DB-07 清理策略设计 | 已完成 Android/Python Outbox、接收去重表、Peer 快照和 SQLite 维护入口第一轮只读审计；确认 Android Outbox 手动清理、Python Outbox 无容量/TTL、两端接收去重无清理 | IN_PROGRESS (read-only audit/design) | 统一发送端最大重试/重放期限，确定 Outbox 容量/TTL、终态保留和 Inbox 墓碑期限；再提出隔离验证方案，不改生产 |
+| TS-DB-07 清理策略设计 | 生产 Python Outbox 仍无容量/TTL；测试仓库独立候选已实现 200 条/8 MiB/7 天 TTL，并由 Run 46855931048 验证 8/8 Jobs | OUTBOX CANDIDATE VERIFIED (isolated; independent review pending)；跨端 Inbox/Peer/终态历史策略仍 IN_PROGRESS | 独立审查候选；Inbox 墓碑、Peer 身份与终态历史另行决策；生产未同步 |
 
 ### TS-DB-07 当前设计红线
 
@@ -158,5 +158,5 @@
 - TS-DB-01～04 是当前代码快照上的静态调用链审计结论，不等于动态故障注入通过。
 - TS-DB-06 是隔离测试仓库的 Robolectric/CI 证据，不等于生产分支测试或真机性能验收。
 - TS-DB-05 是长期增长风险确认，不代表已经发生用户数据丢失。
-- TS-DB-07 仍是只读设计工作，尚未形成获批的实现方案。
+- TS-DB-07 的 Python Outbox 子候选已在测试仓库隔离分支完成 CI 验证（Run 46855931048，8/8 Jobs），仍待独立审查且未同步生产；Inbox/Peer/终态历史的跨端保留策略仍是只读设计工作。
 - 详细审计与候选策略：[TS_DB_07_RETENTION_POLICY_DESIGN.md](TS_DB_07_RETENTION_POLICY_DESIGN.md)。已纠正 Outbox 清理调用链：ChatActivity 存在用户确认的手动终态清理，不存在自动清理。
