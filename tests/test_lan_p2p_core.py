@@ -9127,7 +9127,7 @@ while True:rt.sleep(1)
                     with open(marker, encoding="utf-8") as stream:
                         state = json.load(stream)
                     self.assertTrue(state["published"],
-                                    "Socket was not globally published during startup failure")
+                                    "Socket was not globally published during startup failure: %r" % state)
                     if kind == "rescue2":
                         self.assertFalse(state["flag"],
                                          "Rescue2 must still report UDP_OK=false")
