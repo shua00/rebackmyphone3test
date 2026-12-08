@@ -310,7 +310,7 @@ Stage 0 仍为 IN_PROGRESS / DRAFT / NOT EXIT；本节不构成 TS-NET-01 Exit�
 
 - 生产仓库：`shua00/rebackmyphone3`，分支：`feature/lan-p2p-v2-only`。
 - 本轮固定生产 Baseline commit：`1570d632f6be86a7895ad95b401b49706b90c13e`。
-- 本轮隔离 Candidate 分支：`test/ts-net-01-p0-ingress-lease-20261205`，完成本批后的 HEAD：`8af86db56ac27da34b5361d8477bbb736c1de03b`。
+- 本轮隔离 Candidate 分支：`test/ts-net-01-p0-ingress-lease-20261205`，完成本批后的 HEAD：`b21cee2498733308d36564870351de7531dcc37e`。
 - Baseline 快照：`tests/fixtures/ts_net_01_python_baseline.json`。快照含源码文本及原始 Git Blob SHA，测试运行前按 Git blob SHA-1 规则校验，避免只信任分支名或文件名。
 - 固定的生产源码 Blob：
   - `chat.py`：`a52f3fec6ee8e3d13955513bd99b5cc168c4c87c`
@@ -344,8 +344,8 @@ P0-5 的准确解释：它证明了“Socket 已 bind 并全局发布”与“Li
 
 ### 14.4 CI 与最终状态
 
-- 最终隔离提交：`8af86db56ac27da34b5361d8477bbb736c1de03b`。
-- CI Run [47982257479](https://github.com/shua00/rebackmyphone3test/actions/runs/47982257479)：8 个 Jobs 中 7 个 success，Android Build 因路径过滤 skipped；Python 652 tests / 1 skipped。
+- 最终隔离提交：`b21cee2498733308d36564870351de7531dcc37e`。
+- CI Run [47982675231](https://github.com/shua00/rebackmyphone3test/actions/runs/47982675231)：8 个 Jobs 中 7 个 success，Android Build 因路径过滤 skipped；Python 652 tests / 1 skipped。该最终提交还修正了 P0-4 测试的源码根目录选择，使旧 Dispatcher 用例也通过 TS_NET_SOURCE_ROOT 真正运行固定生产 Baseline，而非误用 Candidate。
 - Python 日志确认：Baseline 包装测试通过；P0-2 health 测试未跳过并通过；P0-3、P0-5 通过；P0-5 的 Baseline 子套件也由包装测试执行。
 - 本批只修改隔离测试仓库的 fixture 和测试代码；生产运行时代码、生产测试、协议、SQLite schema、依赖和 CI workflow 均未修改。
 - 证据等级：P0-1/1b/1c/2/3/4/5 均为固定生产源码快照下的 loopback/SQLite 服务级证据，同时在 Candidate 上复跑；不是物理 LAN、Armbian systemd、手机 OEM 或真实网络接口现场验收。
