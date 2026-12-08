@@ -3,7 +3,8 @@
 状态：**正式验收基线；所有条目均不得因后续实现而删减或降级**  
 适用分支：`feature/lan-p2p-v2-only`  
 关联设计：[`LAN_P2P_RELIABLE_DELIVERY_DESIGN.md`](./LAN_P2P_RELIABLE_DELIVERY_DESIGN.md)  
-版本日期：2026-11-23
+基线版本日期：2026-11-23  
+最新补充：2026-12-08（R-08 WINDOW 单策略与 deadline 契约）
 
 > 状态解释：本矩阵是不可删减/降级的验收标准基线。第 5 节及各追加记录中的“当前状态”均为对应记录日期的历史快照；实时实现进度、未完成项和授权以生产 GOVERNANCE_MASTER.md、LAN_P2P_TODO_AUDIT_MAP.md 及最新真机验收记录为准。
 
