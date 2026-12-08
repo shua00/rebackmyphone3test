@@ -11,7 +11,7 @@
 
 本专题已收敛为：在测试仓库隔离分支验证 Python LAN P2P Outbox 的容量与过期边界，目标与 Android 现有策略对齐（Pending 最多 200 条、正文总量 8 MiB、TTL 7 天）。Inbox/Peer/SQLite 文件空间仅保留为后续独立风险，不由本次 Outbox 候选自动承接。
 
-本阶段只读，不修改 Java、测试、数据库 Schema、协议或 UI；不新增自动清理任务、VACUUM、checkpoint 或后台线程。Robolectric 压力结果不能替代真机性能结论。
+本文档记录的跨端历史保留策略审计为只读；Python Outbox 200 条/8 MiB/7 天 TTL 子候选已在测试仓库独立分支实现并验证，不属于生产实现。生产 Java/测试、数据库 Schema、协议和 UI 未修改；未新增自动清理任务、VACUUM、checkpoint 或后台线程。Robolectric 压力结果不能替代真机性能结论。
 
 ## 2. 源码调用链审计结果
 
@@ -75,7 +75,7 @@
 
 | 数据 | 当前安全边界 | 候选策略 | 当前决定 |
 |---|---|---|---|
-| Outbox | Android Pending 上限 200 条/8 MiB、TTL 7 天；终态仅用户手动清理。Python Outbox 无行数/正文上限、无 TTL/清理 | 候选：Python 端与 Android 对齐 200 条/8 MiB/7 天；容量满时拒绝新发送或返回背压，绝不淘汰 Pending；终态保留期另行确定 | 暂不实施，先定义跨端策略和测试 |
+| Outbox | Android Pending 上限 200 条/8 MiB、TTL 7 天；终态仅用户手动清理。生产 Python 基线无行数/正文上限、无 TTL/清理 | 测试仓库隔离候选已增加 200 条/8 MiB/7 天；容量满时拒绝新发送或返回背压，绝不淘汰 Pending；终态保留期另行确定 | 候选 CI Run 46855931048 为 8/8 Jobs success，等待独立审查；未同步生产 |
 | Inbox / received_chat_messages | Android lan_inbox 与 Python received_chat_messages 均以接收范围+发送者+message_id 持久去重并检查正文一致性；均未发现清理；Android UI ID 辅助列表仅 500 条 | 候选：将正文历史与紧凑去重墓碑分离；墓碑保留复合 ID、内容摘要和接收时间，直到所有发送端最大重放期限加安全余量之后 | 暂不删行；先统一发送端重试期限 |
 | Peer | 所有已知 Peer（包括离线）进入新消息收件人快照 | 保留稳定 peer_id；仅在确有需要时单独清理/重建 route cache，不删除身份；分表属于后续 schema 变更 | 不自动删除 Peer |
 | SQLite | WAL 已启用；逻辑空闲页不等于文件立即缩容 | 只做观测；需要时在空闲维护窗口比较 SQLite 自然 checkpoint 与手动维护的成本 | 不加 VACUUM/常驻 checkpoint |
