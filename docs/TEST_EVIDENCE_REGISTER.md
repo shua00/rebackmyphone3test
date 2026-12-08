@@ -4,11 +4,11 @@
 >
 > **权威边界：** 本登记册是测试仓库的证据索引，不是生产状态总控。生产当前状态、风险和授权以生产仓库 `docs/GOVERNANCE_MASTER.md` 为准。所有条目均为隔离测试证据；不自动授予生产同步权限。
 >
-> **快照日期：** 2026-12-08。分支 HEAD、PR 和 Actions 状态会变化，恢复时必须重新查询。
+> **快照日期：** 2026-12-08。表中分支 HEAD 是本轮证据盘点起点快照；随后文档整理提交不改变表中 Run 实际被测代码 SHA。当前分支 HEAD、PR 和 Actions 状态会变化，恢复时必须重新查询。
 
 ## 1. 已核实的成功候选证据
 
-| 专题 | 隔离分支 | 当前分支 HEAD（盘点时） | Run 实际测试代码 SHA | CI 证据 | Run 结果 | Run 后分支变化 |
+| 专题 | 隔离分支 | 分支 HEAD（盘点起点） | Run 实际测试代码 SHA | CI 证据 | Run 结果 | Run 后分支变化 |
 |---|---|---|---|---|---|---|
 | TS-RES-01 WifiLock Solution A | `test/trackingservice-wifilock-solution-a-2120cef` | `65289303b84f140b039f1e53698c20e76eac4da3` | `65289303b84f140b039f1e53698c20e76eac4da3` | [46817694652](https://github.com/shua00/rebackmyphone3test/actions/runs/46817694652) | 8/8 Jobs success | Run SHA 与盘点时分支 HEAD 相同 |
 | TS-RES-02 WakeLock fix | `test/trackingservice-wakelock-ts-res02-fix` | `5fc356ccdd54198c8878506b04f91d3dd9a95f96` | `5fc356ccdd54198c8878506b04f91d3dd9a95f96` | [46820903943](https://github.com/shua00/rebackmyphone3test/actions/runs/46820903943) | 8/8 Jobs success | Run SHA 与盘点时分支 HEAD 相同 |
