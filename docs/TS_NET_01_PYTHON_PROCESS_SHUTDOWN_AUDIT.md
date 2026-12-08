@@ -1,6 +1,6 @@
 # TS-NET-01 Python 三服务进程退出治理审计
 
-> 状态：`IN_PROGRESS`。chat.py、rescue2.py、server2.py 均已在隔离分支接入统一进程退出流程并通过 CI 子进程验收。本文只记录隔离分支证据；不构成生产分支合并或 Stage 0 Exit。
+> 状态：`IN_PROGRESS / P4-15 ISOLATED_VERIFIED_WITH_FOLLOWUP_OPEN`。三服务已完成基础进程退出接入；P4-15 服务级故障注入和隔离修正由 Run `48027387023` 验证通过。Listener rebind/排队任务 Socket generation、Armbian systemd StopTimeout 和不可结束 HTTP/SQLite 调用的硬停止上界仍未验证。本文只记录隔离分支证据；不构成生产分支合并或 Stage 0 Exit。
 
 ## 1. 范围与硬约束
 
@@ -354,3 +354,34 @@ P0-5 的准确解释：它证明了“Socket 已 bind 并全局发布”与“Li
 - 本批只修改隔离测试仓库的 fixture 和测试代码；生产运行时代码、生产测试、协议、SQLite schema、依赖和 CI workflow 均未修改。
 - 证据等级：P0-1/1b/1c/2/3/4/5 均为固定生产源码快照下的 loopback/SQLite 服务级证据，同时在 Candidate 上复跑；不是物理 LAN、Armbian systemd、手机 OEM 或真实网络接口现场验收。
 - Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`；TS-NET-01 整体仍 OPEN。该 Harness 子批完成不代表 Stage 0 通过，也不授权生产代码同步。
+
+## 15. P4-15：服务级 shutdown 故障注入与隔离修正（2026-12-08）
+
+### 15.1 精确候选与 CI 身份
+
+- 测试仓库：`shua00/rebackmyphone3test`，分支 `test/ts-net-01-p0-ingress-lease-20261205`。
+- P4-15 最终代码/测试 SHA：`0cc3a8951d6abd58f8eb9d51e7f9a4f1cbce6df1`。
+- 最终 CI Run [48027387023](https://github.com/shua00/rebackmyphone3test/actions/runs/48027387023) 的 `head_sha` 与该 SHA 精确一致；workflow conclusion success。7 个 Jobs success，Android Build job skipped（路径过滤）；Python `Ran 659 tests`、`OK (skipped=1)`。
+- 后续本报告/README/证据登记册文档提交若只改 Markdown，不改变本次被测代码/测试 SHA；恢复时仍需实时查询分支 HEAD 并 compare。
+- 候选 Blob：chat.py `5ff1b05f1acebae64d0af3a2f44704e31560e8d2`；rescue2.py `1c9826f1f20eb7769cdc2897cf6a7402c7a3e217`；server2.py `c4ce7193c4b972feb6512cc56dfa371fcfa817a6`。
+- 专项测试 Blob：`test_ts_net_01_chat_rescue2_listener_shutdown.py 67491d29fc3b89ed4f0d81af039ecc7312516a3c`；`test_ts_net_01_server2_sigterm_shutdown.py 50276e86eba77d288da2075c1571108140947d74`；`test_ts_net_01_python_shutdown_audit.py bf5688d249ded3a3c00fb96ffdb47c15c698a94f`。
+
+### 15.2 新增故障注入与结果
+
+1. **Rescue2 双 SIGTERM：** 第一次 SIGTERM 已进入 Coordinator Dispatcher drain 后，再发送第二次 SIGTERM。旧 handler 重复抛出 KeyboardInterrupt，真实子进程退出码 `-2`，清理中断；改为 one-shot interrupt 后通过。
+2. **chat 活动 HTTP handler + 真实 Recovery Worker：** handler 在主线程持有期间收到 SIGTERM；服务等待 handler 正常返回，再关闭 Listener；真实 Recovery Worker 被唤醒并在 join 后退出。
+3. **Rescue2 活动 HTTP handler + 真实 Recovery Worker：** 确认 daemon request thread 可在 server_close 后被遗弃；改为 `daemon_threads=false`、`block_on_close=true)，server_close 等待活动请求完成；真实 Recovery Worker 在 SIGTERM 下退出。
+4. **Server2 health/UDP bind 冲突：** 外部进程占用 health TCP 和 UDP 端口时，主 TCP 服务仍能运行；SIGTERM 后 health/UDP worker 退出，主端口停止接受连接。
+5. **Server2 SQLite EXCLUSIVE writer lock：** 锁住 schema 初始化后，UDP startup worker 在有界 join 后仍存活；旧报告 `timed_out=false`，修正为聚合线程、连接、Future 和 executor worker 状态后，资源仍存活会明确报告 `timed_out=true`。
+6. **Dispatcher drain timeout + 真实 UDP Socket：** in-flight handler 阻塞导致 drain 超时后，仍执行 send revoke 与 Socket close；返回报告保留 `timed_out=true)，释放 handler 后 Worker 退出。
+
+### 15.3 当前结论与边界
+
+- P4-15 的三服务基础 shutdown、活动 HTTP handler drain、Recovery Worker 退出、secondary bind failure 关闭和资源存活报告已获得隔离自动化证据；状态为 `ISOLATED_VERIFIED_WITH_FOLLOWUP_OPEN`。
+- SQLite writer lock 用例证明报告能识别仍存活的 UDP startup Worker，不代表 Python 能强制终止阻塞 SQLite 调用；服务进程退出后操作系统才会回收该进程资源。
+- Rescue2 `block_on_close` 会等待活动请求完成；本批只验证可释放的 held request，未证明客户端永不结束时仍满足固定总停止预算。chat 同步 HTTP handler 同样没有在本批证明任意业务阻塞均有硬上界。
+- Listener rebind 时旧 Socket 与已排队 Dispatcher 任务的 generation/所有权交接仍未做服务级专项验证；本节 Dispatcher 进程退出测试不能外推为 Listener rebind 正确。
+- Armbian systemd 的真实 SIGTERM、KillSignal、TimeoutStopSec/StopTimeout、日志和实际进程退出时间仍待设备部署验证。
+- 生产分支对应 Python 源文件 Blob 仍不同，生产未同步。没有修改协议、SQLite schema、依赖或 CI workflow。
+- Stage 0 保持 `IN_PROGRESS / NOT PASSED / NOT EXIT`；本节不构成 TS-NET-01 Exit 或 Framework Design Freeze。
+
