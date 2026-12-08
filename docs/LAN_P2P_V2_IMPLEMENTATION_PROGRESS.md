@@ -1,17 +1,18 @@
 # LAN P2P v2 实施总路线与交接记录
 
-> 本文件是跨对话恢复工作的权威进度索引。每次阶段完成、架构决策变化、CI 结果变化或准备中断前更新。
+> 本文件是测试仓库当前隔离分支中的 LAN P2P 专题技术记录与历史验证线索，不是生产或全项目权威进度入口。生产全局状态、优先级和授权以生产仓库 `docs/GOVERNANCE_MASTER.md` 为准；本测试仓库仅记录隔离候选、测试过程和验证证据。
+> 文档身份：`shua00/rebackmyphone3test` / `test/ts-net-01-p0-ingress-lease-20261205`。本文保留从生产仓库历史技术记录演进而来的内容；历史生产提交/CI 只证明当时精确快照，不代表当前测试分支或生产 HEAD。
 > 本文件记录计划与证据，不得把“设计完成”或“代码编译通过”写成“真机验收完成”。
 > 文档说明文字统一使用中文；代码符号、类名、方法名、协议字段、分支名、提交号和 CI 标识保留原样，避免翻译后失去可检索性。
-
+# LAN P2P v2 实施总路线与交接记录
 ## 0. 当前基线（2026-11-29）
-
+## 0. 历史生产代码基线快照（2026-11-29；非当前状态）
 - 仓库：`shua00/rebackmyphone3`
-- 分支：`feature/lan-p2p-v2-only`
-- 最近一次已通过完整 CI 的代码基线：以本节末尾最新交接记录为准；历史记录中的旧 SHA 仅作追溯。
-- 代码提交说明：`Gate transfer TCP listener replacement lifecycle`
-- 本文档提交本身可能使分支 HEAD 再前进一步；恢复工作时仍须实时读取分支 HEAD。
-- A4-1b PR CI：Run `46226240982`，最终结论 `success`。Android Build APK、Python 验证、Windows Socket Binding、Android 变更检测全部成功。
+- 历史基线来源仓库：`shua00/rebackmyphone3`
+- 历史基线来源分支：`feature/lan-p2p-v2-only`
+- 最近一次已通过完整 CI 的历史代码基线：以本节历史交接记录为准；这些 SHA/Run 仅作历史追溯，不代表当前生产或测试分支 HEAD。
+- 历史代码提交说明：`Gate transfer TCP listener replacement lifecycle`
+- 当前测试分支 HEAD 以 GitHub 实时分支记录为准；本节仅记录 2026-11-29 的历史技术快照。
 - 最新 A4-4b1 Push CI：Run `46231233019`，最终结论 `success`；PR CI：Run `46231236330`，最终结论 `success`。两组均包含并通过 Android Build、Python 验证、Windows Socket Binding 和 Android 变更检测。
 - A4-1b Push CI：Run `46226236659`。Python 与 Windows Socket Binding 验证通过；由于该次 Push 提交仅调整 Python 契约测试，Android 构建按既有变更检测规则跳过。Android 构建成功的依据是同一最终 HEAD 对应的 PR Run `46226240982`。
 - A4-1a CI：Push Run `46225698407`、PR Run `46225701567` 均成功，所有任务通过。
