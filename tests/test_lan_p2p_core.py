@@ -8676,6 +8676,21 @@ m._start_v2_recovery_retry_worker = lambda: None
 m.send_startup_peer_beacon = lambda *a, **k: 0
 if mode == "publish-failure":
     def fail_recovery_worker_start():
+        with open(marker, "w") as stream:
+            json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
+                       "published_index": next((i for i, item in enumerate(created)
+                                                if m.UDP_LISTENER_SOCKET is item), None),
+                       "created_count": len(created),
+                       "created_closed": [item.closed for item in created],
+                       "old_fd": created[0].fileno(),
+                       "current_socket": repr(m.UDP_LISTENER_SOCKET),
+                       "flag": getattr(m, "UDP_LISTENING",
+                                       getattr(m, "UDP_OK", None))}, stream)
+        deadline = rt.time() + 15
+        while not os.path.exists(release) and rt.time() < deadline:
+            rt.sleep(0.01)
+        if not os.path.exists(release):
+            raise RuntimeError("startup publication barrier was not released")
         raise OSError("injected recovery worker startup failure after Socket publication")
     m._start_v2_recovery_retry_worker = fail_recovery_worker_start
 
@@ -8726,7 +8741,7 @@ m.socket = type("SocketNamespace", (), {
 })
 
 def controlled_sleep(seconds):
-    if mode in ("send", "publish-failure", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
+    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
         with open(marker, "w") as f:
             json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
                        "published_index": next((i for i, item in enumerate(created)
@@ -8744,7 +8759,7 @@ def controlled_sleep(seconds):
             raise RuntimeError("backoff barrier was not released")
         return
     rt.sleep(min(float(seconds), 0.01))
-if mode in ("send", "publish-failure", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation"):
+if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation"):
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
