@@ -1,5 +1,7 @@
 # LAN P2P AP 双 Listener 接入设计
 
+> 设计范围：本文专指未被 ConnectivityManager 表示的 AP/local-interface 候选路径中的 `BROADCAST_INGRESS` 与 `UNICAST` 分工；不等同于 STA/Secondary Unicast Listener 已接入状态。本文是设计边界，不是当前运行时状态报告或实施授权；实际接入状态以生产专题进度与治理总控为准。
+
 ## 1. 目的
 
 在不破坏现有 STA/Android Network 路径、单路径快速发送和资源生命周期约束的前提下，为未被 ConnectivityManager 表示的 OEM AP/local-interface candidate 评估独立的：
