@@ -1,6 +1,6 @@
 # TS-DB-06 长期运行与 SQLite 存储压力验证记录
 
-> 状态：自动化验证通过（Robolectric/CI）；真实 Android 设备长期运行与性能验收未执行。  
+> 历史验证记录（2026-12-02）：自动化验证通过（Robolectric/CI）；真实 Android 设备长期运行与性能验收未执行。本文末尾“下一步”仅表示该次验证后提出的建议；DB-07 当前范围/状态以生产仓库同名策略文档和生产治理总控为准。  
 > 验证分支：`test/ts-db-06-storage-pressure`  
 > 最终提交：`e17ba9a649ceef7260e8be10a9e277fbbd5a1c9b`  
 > CI： [Run 46833148923](https://github.com/shua00/rebackmyphone3test/actions/runs/46833148923)
