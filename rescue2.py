@@ -2550,9 +2550,13 @@ def _run_service():
     previous_sigterm_handler = coordinator.install_sigterm_handler()
 
     def interrupt_menu_on_sigterm(signum, frame):
+        # Interrupt blocking menu input only for the first shutdown request.
+        # A repeated SIGTERM during coordinator cleanup must remain event-only;
+        # raising again would unwind drain/revoke/resource-close callbacks.
+        already_requested = coordinator.requested
         coordinator.request_shutdown("signal:" + str(signum))
-        # input() is blocking and does not poll the Event. Raising interrupts it.
-        raise KeyboardInterrupt
+        if not already_requested:
+            raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt_menu_on_sigterm)
 
