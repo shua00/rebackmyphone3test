@@ -120,6 +120,12 @@
 | [PRODUCT_IDEAS_AND_REQUIREMENTS_BACKLOG.md](PRODUCT_IDEAS_AND_REQUIREMENTS_BACKLOG.md) | 长期产品构想与需求候选池：保存零散想法、使用场景、远程任务、自动升级、网络感知、通信、多媒体、定位、设备兼容性等方向；每条记录标注状态，未核实实现情况不视为已完成，也不自动构成开发授权。 |
 | [CROSS_CONVERSATION_ENGINEERING_EXPERIENCE_ARCHIVE.md](CROSS_CONVERSATION_ENGINEERING_EXPERIENCE_ARCHIVE.md) | 跨轮对话工程经验与专业建议归档：沉淀主动工程辅助、诊断/自动化测试、版本管理、开源项目参考、厂商查找设备思路及 TR-069/1069 讨论；严格区分原对话观点、外部事实、推断和待核验事项。 |
 
+## 6.2 根目录历史副本说明
+
+- 仓库根目录的 `RESCUE2_RDS1_REFERENCE_MODEL.md` 与本目录的 [RESCUE2_RDS1_REFERENCE_MODEL.md](RESCUE2_RDS1_REFERENCE_MODEL.md) 已逐行对齐，当前 Blob SHA 相同。
+- `docs/` 版本是项目文档索引中的规范入口；根目录版本暂作为历史兼容副本保留，不单独维护。后续修改只更新 `docs/` 规范版本，并同步根目录副本的策略需在单独归档批次决定。
+- 本轮未删除、移动或重命名根目录副本。
+
 ## 7. 文档类型与使用规则
 
 - **规范/契约**：约束后续实现与验收，例如项目级架构原则、可靠投递设计、文件传输策略、仿真测试指南。
