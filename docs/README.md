@@ -38,7 +38,7 @@
 | 文档 | 作用与边界 |
 |---|---|
 | [TRACKING_SERVICE_STABILITY_GOVERNANCE.md](TRACKING_SERVICE_STABILITY_GOVERNANCE.md) | TrackingService 长期核心基座稳定性治理总纲：目标、不变量、阶段路线、未来功能扩展原则，以及与 LAN P2P 并行推进的边界。 |
-| [TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md](TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md) | TS-NET-01 Python 三服务进程退出与 Listener/Ingress P0 隔离审计；chat.py、Rescue2、Server2 均已接入进程退出流程并通过子进程验收，另有固定生产 Baseline/Candidate 的 P0-1～P0-5 Harness（代码 SHA 07aadce，Run 47982911095：7 Jobs success、Android Build skipped）；不代表生产修复或 Stage 0 Exit。 |
+| [TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md](TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md) | TS-NET-01 Python 三服务隔离进程退出与 Listener/Ingress P0 审计；P0-1～P0-5 Harness 仍以 SHA 07aadce / Run 47982911095 为证据；P4-15 shutdown 服务级候选 SHA 0cc3a89 / Run 48027387023（7 Jobs success、Android Build skipped、Python 659 tests / 1 skipped），覆盖双 SIGTERM、活动 HTTP、真实 Recovery Worker、Server2 bind/SQLite lock 与 Dispatcher Socket 关闭；Listener rebind 与 Armbian systemd 仍未验收，不代表生产修复或 Stage 0 Exit。 |
 | [TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md](TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md) | TrackingService 单文件历史审计快照；生产源文件 Blob 经 2026-12-08 复核仍与历史基线一致，但本测试仓库副本不包含后续全部专题更新。当前生产风险以生产仓库台账为准。 |
 | [TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md) | 2026-12-01/02 的 TrackingService 历史专题进度记录；部分候选状态已由后续隔离验证更新。当前生产状态以生产治理总控为准，隔离 Run/SHA 以本仓库 TEST_EVIDENCE_REGISTER 为准。 |
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
