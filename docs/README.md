@@ -72,10 +72,10 @@
 | 文档 | 作用与边界 |
 |---|---|
 | [AUTOMATED_SIMULATION_TESTING_GUIDE.md](AUTOMATED_SIMULATION_TESTING_GUIDE.md) | 仿真测试定位、模型质量、生产代码测试映射、三层验证、CI 纪律和推广原则。 |
-| [AUTOMATED_SIMULATION_ENGINEERING_PRACTICE.md](AUTOMATED_SIMULATION_ENGINEERING_PRACTICE.md) | LAN P2P T1—T5 仿真试点复盘；沉淀模型/生产/真机边界、缺陷归因、资源测量、跨平台部署和复用经验。 |
-| [LAN_P2P_THREE_NODE_SIMULATION.md](LAN_P2P_THREE_NODE_SIMULATION.md) | 三节点确定性仿真的场景模型、运行入口、覆盖范围和已知限制；对应仓库根目录仿真器及测试文件。 |
-| [LAN_P2P_SIMULATOR_PRODUCTION_TRACEABILITY.md](LAN_P2P_SIMULATOR_PRODUCTION_TRACEABILITY.md) | LAN P2P Python 仿真、Android 生产类、Robolectric/SQLite 测试与真机验收之间的追踪矩阵及未覆盖边界。 |
-| [LAN_P2P_SIMULATOR_RISK_GRAPH.md](LAN_P2P_SIMULATOR_RISK_GRAPH.md) | LAN P2P 当前风险图谱：触发条件、影响、已有防护、证据层级、缺口与下一步；分别登记 R-06 Secondary Listener 生命周期证据、R-08 多目标/ACK/dispatch 证据及 R-09 真实设备资源基线缺口；风险编号以风险图谱定义为准。 |
+| [AUTOMATED_SIMULATION_ENGINEERING_PRACTICE.md](AUTOMATED_SIMULATION_ENGINEERING_PRACTICE.md) | 2026-11-30 LAN P2P T1—T5 仿真试点复盘与长期工程实践规范；不代表当前项目阶段或生产授权。 |
+| [LAN_P2P_THREE_NODE_SIMULATION.md](LAN_P2P_THREE_NODE_SIMULATION.md) | T1—T16 三节点确定性模型与历史场景记录；不等于当前 TS-NET-01 全量验收或 Stage 0 Exit。 |
+| [LAN_P2P_SIMULATOR_PRODUCTION_TRACEABILITY.md](LAN_P2P_SIMULATOR_PRODUCTION_TRACEABILITY.md) | 2026-12-01 T1—T16 仿真/生产/Android 自动化/真机证据追踪快照；不覆盖后续全部 Stage 0 审计线。 |
+| [LAN_P2P_SIMULATOR_RISK_GRAPH.md](LAN_P2P_SIMULATOR_RISK_GRAPH.md) | T1—T16 / R-03 / R-06 / R-08 历史风险图谱快照；当前全局风险和 Stage 0 状态以生产治理总控及当前专题风险台账为准。 |
 | [LAN_P2P_SIMULATOR_PHASE_REVIEW_2026-11-30.md](LAN_P2P_SIMULATOR_PHASE_REVIEW_2026-11-30.md) | T1—T16 阶段复盘：覆盖成果、缺陷修复证据、未决风险、CI 结果、资源边界与下一阶段建议。 |
 | [LAN_P2P_ACCEPTANCE_MATRIX.md](LAN_P2P_ACCEPTANCE_MATRIX.md) | 项目完整验收矩阵，定义必须保留的验收项目和证据门槛。 |
 | [LAN_P2P_REAL_DEVICE_ACCEPTANCE_PLAN.md](LAN_P2P_REAL_DEVICE_ACCEPTANCE_PLAN.md) | 真机验收计划，描述设备、网络拓扑、步骤、观测与记录要求；当前计划文档不代表真机测试已经执行。 |
@@ -86,7 +86,7 @@
 |---|---|
 | [engineering-assets/DEFECT_LEDGER_TEMPLATE.md](engineering-assets/DEFECT_LEDGER_TEMPLATE.md) | 缺陷分类、根因、修复、生产回归、CI/真机证据及关闭审查的统一台账模板。 |
 | [engineering-assets/SIMULATION_RESOURCE_METRICS_TEMPLATE.md](engineering-assets/SIMULATION_RESOURCE_METRICS_TEMPLATE.md) | 仿真分阶段耗时、CI 排队、CPU/内存、测试吞吐和跨环境成本的统一采集模板。 |
-| [LAN_P2P_SIMULATION_DEFECT_LEDGER.md](LAN_P2P_SIMULATION_DEFECT_LEDGER.md) | LAN P2P T1—T16 及后续源码审计缺陷台账；区分生产、模型、测试、环境问题和未决边界，记录 R-08 多目标/ACK/dispatch 修复及 SQLite/Robolectric 回归；R-06 生命周期证据单独关联，避免混用风险编号。 |
+| [LAN_P2P_SIMULATION_DEFECT_LEDGER.md](LAN_P2P_SIMULATION_DEFECT_LEDGER.md) | T1—T16 历史缺陷与证据台账；区分生产、模型、测试、环境问题，不替代当前 Stage 0 六条审计线风险登记。 |
 | [LAN_P2P_CI_RESOURCE_BASELINE_2026-11-30.md](LAN_P2P_CI_RESOURCE_BASELINE_2026-11-30.md) | T1—T16 LAN P2P 仿真 CI 耗时、跨平台测试数、Artifact 大小与资源指标可得性记录；明确设备级 CPU/内存/电量和真实流量仍不可得。 |
 | [LAN_P2P_SIMULATOR_CROSS_PLATFORM_RUN_GUIDE.md](LAN_P2P_SIMULATOR_CROSS_PLATFORM_RUN_GUIDE.md) | 三节点仿真器在 Windows、Linux/macOS 与 Docker 的统一运行命令、依赖边界和已验证/未验证环境矩阵；运行指南不等于所有平台均已实测。 |
 
