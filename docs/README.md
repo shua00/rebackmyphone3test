@@ -32,7 +32,7 @@
 | 文档 | 作用与边界 |
 |---|---|
 | [TRACKING_SERVICE_STABILITY_GOVERNANCE.md](TRACKING_SERVICE_STABILITY_GOVERNANCE.md) | TrackingService 长期核心基座稳定性治理总纲：目标、不变量、阶段路线、未来功能扩展原则，以及与 LAN P2P 并行推进的边界。 |
-| [TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md](TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md) | TS-NET-01 Python 三服务进程退出治理审计与接入记录；当前仅 chat.py 首个服务子项通过隔离 CI，Rescue2/Server2 未接入，不代表 Stage 0 Exit。 |
+| [TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md](TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md) | TS-NET-01 Python 三服务进程退出与 Listener/Ingress P0 隔离审计；chat.py、Rescue2、Server2 均已接入进程退出流程并通过子进程验收，另有固定生产 Baseline/Candidate 的 P0-1～P0-5 Harness（代码 SHA 07aadce，Run 47982911095：7 Jobs success、Android Build skipped）；不代表生产修复或 Stage 0 Exit。 |
 | [TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md](TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md) | TrackingService 单文件审计风险台账：记录生命周期、资源及 TS-DB-01～07 数据库风险/审计/验证状态，区分静态结论、隔离 CI 与设备证据。 |
 | [TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md) | TrackingService 专题唯一进度接续入口：含 TS-RES 生命周期专题及 TS-DB-01～07 数据库治理状态、隔离 CI 证据和下一步。 |
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
