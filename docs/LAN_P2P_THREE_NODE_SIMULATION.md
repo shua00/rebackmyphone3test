@@ -9,8 +9,10 @@
 仿真器位于仓库根目录 `lan_p2p_three_node_simulator.py`，测试位于 `tests/test_lan_p2p_three_node_simulator.py`。
 
 ```bash
-python -m unittest tests.test_lan_p2p_three_node_simulator -v
+python tools/run_unittest_report.py --start-dir tests --pattern test_lan_p2p_three_node_simulator.py
 ```
+
+该命令与当前 .github/workflows/build.yml 的三节点模拟器回归入口一致；runner 使用 unittest discovery 从 tests 目录加载指定文件，不依赖 tests 目录具有 __init__.py。
 
 ## S1 基础模型语义
 
