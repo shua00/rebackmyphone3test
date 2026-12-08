@@ -243,3 +243,31 @@ Stage 0 仍为 `IN_PROGRESS / DRAFT / NOT EXIT`；本节不构成 TS-NET-01 Exit
 - 本测试动态证明：当同一路径的精确 Resource Owner 在发送线程等待最终 Path gate 时被撤销，生产 sender 不会对该旧 Socket 发出 UDP 数据报。
 - 本测试没有驱动 `advanceLanChatFragmentWindow()` 完整执行，也没有在 `loadPending()` 中间撤销 Listener；因此不能替代 §10 所述 TrackingService Fragment continuation → Store read → final sender 的端到端 TOCTOU 测试。
 - 同路径 Socket 替换、跨 Generation 替换，以及 Fragment ACK / 最终 Chat ACK 发送权限隔离仍需分别核实。当前关闭的是“最终 sender gate 对已撤销 Resource Owner 的实际 UDP 发包”这一窄项，不是全部 continuation 竞态。
+
+
+## 12. Fragment continuation 在最终发送 gate 等待期间撤销 Owner / Lease（2026-12-08）
+
+### 12.1 动态测试
+
+- 测试：TrackingServiceLifecycleTest.fragmentContinuationBlockedAtFinalDispatchGateCannotSendAfterLeaseRevocation。
+- 真实 TrackingService secondary Listener、Socket、Runtime Lease、Resource Owner、DispatchContext 和 LanChatStore；消息包含 10 个 Fragment。生产 processAuthenticatedLanChatFragmentAck() 持久化 index 7 ACK bitmap 并调度真实 continuation。
+- 测试先持有精确 Path Write gate，再调用生产 ACK processor；continuation 仍可通过初始 context 检查并完成 Store load / target load / bitmap load。通过线程调用栈确认 worker 已到达 LanChatPathDatagramSender.send() → LanDispatchGate.dispatch()，并阻塞在最终 Path read gate。
+- 在该确定性屏障处撤销精确 LanPathResourceOwner、移除旧 Runtime Lease，随后释放 Path Write gate。旧 Socket 没有提前关闭；最终 loopback receiver 实际收到 0 个 Fragment UDP 数据报，continuation coalescing key 正常释放。
+
+### 12.2 证据等级与边界
+
+- 最终隔离代码 SHA：0fc925052d9453de9e2514ef855e3412878734e2；CI Run [47955769174](https://github.com/shua00/rebackmyphone3test/actions/runs/47955769174) 8/8 Jobs success，Android unit tests 与 Debug/Release APK success；Python、Windows Socket Binding、Linux/Windows 三节点模拟器及 Rescue2 参考模型均 success。
+- 测试通过反射直接进入生产 processAuthenticatedLanChatFragmentAck()，将外层 HMAC packet decode 留给既有 authenticated ingress 测试覆盖；它不是单个测试内从真实 ACK datagram 解码开始的完整全链路复现。它直接验证已认证 ACK processor 接受后，真实 continuation 的 Store 读取与最终 Socket send gate 之间的 TOCTOU。
+- site-local IPv4 来源用于满足 continuation 对来源地址的生产前置校验；消息 2701 bytes / 10 fragments，ACK index 7 使 firstMissing 落在首个 8-fragment window 边界，保证 continuation 进入实际发送路径。
+- 旧 Socket 在 Owner/Lease revoke 后仍保持打开，receiver=0 datagrams 是真实 UDP 发送结果，不是仅凭 isCurrent() 或 Socket closed 状态推断。
+- 本批未修改 TrackingService / LanChatStore 生产运行时代码、协议、SQLite schema、依赖或 CI workflow。
+
+### 12.3 结合 Socket 替换证据的当前结论
+
+- 同路径 Socket 替换：旧 Lease/Owner 发送被拒绝，新 Lease 仍可发送。
+- Path Generation 消失后重现：Generation 递增，旧 Context 零发送，新 Generation 可发送。
+- Fragment continuation 在 Store 读取完成后、最终发送 gate 等待期间撤销 Owner/Lease：旧 Socket 零发送。
+- 上述三项均为隔离分支动态测试，不等于真实 OEM 网络回调、物理 LAN 或 STA/AP/VPN 真机矩阵完成。
+- Fragment ACK bitmap 已持久化、最终 Chat ACK 受 ingress/Service Epoch gate 约束的既有 Destroy 测试仍是独立证据；不得把 Fragment ACK、最终 Chat ACK 与 UDP Fragment 发送授权混为一谈。
+
+Stage 0 仍为 IN_PROGRESS / DRAFT / NOT EXIT；本节不构成 TS-NET-01 Exit。旧 §10.2 关于“没有 continuation Store 读取注入点”的判断由本节新构造 supersede：本轮没有覆写 final Store，而是利用 Path Write gate 将 continuation 确定性阻塞在最终 sender gate。
