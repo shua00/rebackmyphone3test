@@ -179,9 +179,6 @@ class ChatAndRescue2ListenerShutdownTests(unittest.TestCase):
         self._run_child(script, (tcp, udp), signal.SIGINT, expected_returncode=0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_rescue2_second_sigterm_during_shutdown_does_not_interrupt_cleanup(self):
         tcp, udp = self._free_port(), self._free_port(socket.SOCK_DGRAM)
         script = """
@@ -261,3 +258,6 @@ if __name__ == "__main__":
                         proc.kill()
                         proc.wait(timeout=5)
 
+
+if __name__ == "__main__":
+    unittest.main()
