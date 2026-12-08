@@ -2462,3 +2462,17 @@ A4-3 与 A4-4 必须作为一个闭环验收；不得先把发送入口接入 Ga
 - 代码 SHA：`cfa3723ff27ede1e51ff08c4c555bc5bef5ae89a`；CI Run [47924159684](https://github.com/shua00/rebackmyphone3test/actions/runs/47924159684) 8/8 Jobs success；Android unit tests、Debug/Release APK success；Python 650 / 1 skipped；Windows Socket Binding、Linux/Windows simulator、Linux/Windows Rescue2 reference model success。
 - 本测试补足最终 sender gate 对已撤销 Resource Owner 的实际 UDP 零发送动态证据；不等同于 `advanceLanChatFragmentWindow()` 在 Store 读取期间被撤销的端到端 TOCTOU 测试，也不关闭同路径 Socket 替换、跨 Generation 替换。
 - 详细边界见 `docs/TS_NET_01_PYTHON_PROCESS_SHUTDOWN_AUDIT.md` §10–11。Stage 0 仍 `IN_PROGRESS / DRAFT / NOT EXIT`。
+
+
+## 2026-12-08 TS-NET-01 Fragment continuation 撤销后旧 Socket 零发送动态验证
+
+- 本批在隔离分支新增 TrackingServiceLifecycleTest.fragmentContinuationBlockedAtFinalDispatchGateCannotSendAfterLeaseRevocation，覆盖之前缺失的 continuation 真实执行体竞态：不是只在 executor 提交前 Destroy，也不是只直接测试 isCurrent()。
+- 测试创建真实 TrackingService secondary Listener、Socket、Runtime Lease、Resource Owner 和 LanChatDispatchContext；真实 LanChatStore 持久化 Fragment ACK bitmap，并由生产 processAuthenticatedLanChatFragmentAck() 触发 continuation。测试在 Path Write gate 内触发 ACK processor，等待 continuation 完成 Store 读取并阻塞于生产 LanDispatchGate.dispatch() / LanChatPathDatagramSender.send() 的最终 Path read gate。
+- 确认 continuation 已抵达最终发送门控后，撤销精确 Resource Owner 并移除旧 Lease，再释放 Path Write gate。旧 Socket 保持打开；断言 continuation 收敛完成，UDP loopback receiver 实际收到 0 个 Fragment 数据报。
+- 夹具使用 site-local IPv4 地址，消息 2701 bytes（10 个 Fragment），以 index 7 ACK 形成首个窗口边界，使 continuation 确实进入 Fragment window 发送路径；此前 127.0.0.1 夹具未满足 continuation 的 site-local 来源检查，未抵达最终 gate，已纠正。
+- 测试通过反射直接调用生产 processAuthenticatedLanChatFragmentAck()，把 HMAC/外层 packet decode 留在既有 authenticated ingress 测试覆盖范围；因此本测试证明“已通过认证 ACK processor 的 continuation → Store → final sender gate → UDP Socket”竞态，不声称单个测试同时覆盖 HMAC 解码与全部网络接收循环。
+- 最终代码 SHA：0fc925052d9453de9e2514ef855e3412878734e2；CI Run [47955769174](https://github.com/shua00/rebackmyphone3test/actions/runs/47955769174) 精确匹配、8/8 Jobs success；Android testDebugUnitTest、Debug/Release APK、Python、Windows Socket Binding、Linux/Windows 三节点模拟器及 Rescue2 参考模型均通过。
+- 同批此前新增的同路径 Socket 替换与跨 Generation 替换 UDP 零发送/新 Lease 正常发送测试，代码 SHA 61caa3cbee3a18ad3cdfced67e8f5ee9440a9e85，Run [47948420955](https://github.com/shua00/rebackmyphone3test/actions/runs/47948420955) 8/8 Jobs success。
+- 测试构造迭代中的失败已定位为测试问题：错误继承 final Store、误用 void gate API、字符转义、loopback 地址不满足 continuation 前置条件及 ACK bitmap 等待索引不一致；最终提交均已修正，最终 CI 全绿。生产运行时代码、协议、SQLite schema、依赖和 CI workflow 均未修改。
+- 当前结论：Fragment continuation 已通过初始 context 检查并完成 Store 读取后，若在最终发送 gate 等待期间撤销 Owner/Lease，旧 Socket 实际发送 0 个数据报，子项 ISOLATED_VERIFIED。这不关闭 TS-NET-01 整体，也不代表真实 Android OEM/物理 LAN 已验收；Stage 0 仍 IN_PROGRESS / DRAFT / NOT EXIT。
+- 下一步继续核对 ACK Receipt 与最终 Chat ACK 权限分离、跨路径/多 Listener 组合及其余 Stage 0 审计线；Stage 0 Exit 后先 Framework Design Freeze，再 Implementation。
