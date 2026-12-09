@@ -45,8 +45,8 @@ class LanTransferEventDrivenContractTests(unittest.TestCase):
         end = self.source.index("/** User-triggered refresh;", start)
         refresh = self.source[start:end]
         self.assertIn("refreshLanTransferTcpListener(reason)", refresh)
-        start = self.source.index("private void registerNetworkCallback(")
-        end = self.source.index("// The debounce timer runs on the main Handler", start)
+        start = self.source.index("private static final class WifiLanNetworkCallback")
+        end = self.source.index("static final class NetworkCallbackCleanupOwner", start)
         callbacks = self.source[start:end]
         self.assertIn("refreshWifiLanTransport(\"Wi-Fi available\")", callbacks)
         self.assertIn("refreshWifiLanTransport(\"Wi-Fi lost\")", callbacks)
