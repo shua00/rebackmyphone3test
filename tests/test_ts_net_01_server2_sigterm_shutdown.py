@@ -270,6 +270,98 @@ class Server2ProcessShutdownTests(unittest.TestCase):
         health_holder.close()
         udp_holder.close()
 
+    def test_external_supervisor_kill_bounds_uninterruptible_server2_executor_worker(self):
+        main_port = self._free_port()
+        health_port = self._free_port()
+        udp_port = self._free_port(socket.SOCK_DGRAM)
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="ts-net-server2-hard-stop-") as tmp:
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_REPO_ROOT": str(root),
+                "TS_NET_MAIN_PORT": str(main_port),
+                "TS_NET_HEALTH_PORT": str(health_port),
+                "TS_NET_UDP_PORT": str(udp_port),
+                "TS_NET_TMP": tmp,
+            })
+            child = textwrap.dedent(
+                """
+                import os, sys, threading
+                from pathlib import Path
+                sys.path.insert(0, os.environ["TS_NET_REPO_ROOT"])
+                import server2
+                server2.PORT = int(os.environ["TS_NET_MAIN_PORT"])
+                server2.HEALTH_PORT = int(os.environ["TS_NET_HEALTH_PORT"])
+                server2.UDP_LISTEN_PORT = int(os.environ["TS_NET_UDP_PORT"])
+                server2.CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "server2-hard-stop.sqlite3")
+                server2.send_startup_peer_beacon = lambda *a, **k: 0
+
+                def permanently_held_handler(conn, addr):
+                    Path("handler-started").touch()
+                    # Deliberately ignore socket closure and shutdown signals.
+                    threading.Event().wait()
+                server2.handle_client = permanently_held_handler
+                server2.start_server()
+                """
+            )
+            log_path = Path(tmp) / "child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                client = None
+                try:
+                    self.assertTrue(self._wait_for(lambda: self._port_accepts(main_port)),
+                                    "Server2 main listener did not bind")
+                    self.assertTrue(self._wait_for(lambda: self._port_accepts(health_port)),
+                                    "Server2 health listener did not bind")
+                    self.assertTrue(self._wait_for(lambda: not self._can_bind(udp_port, socket.SOCK_DGRAM)),
+                                    "Server2 UDP listener did not bind")
+                    client = socket.create_connection(("127.0.0.1", main_port), timeout=3)
+                    client.sendall(b"GET /hard-stop-probe HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n")
+                    self.assertTrue(self._wait_for(lambda: Path(tmp, "handler-started").exists()),
+                                    "real Server2 executor handler did not become permanently held")
+
+                    proc.send_signal(signal.SIGTERM)
+                    self.assertTrue(
+                        self._wait_for(
+                            lambda: "server2 shutdown report: " in
+                            log_path.read_text(encoding="utf-8", errors="replace"),
+                            timeout=8.0,
+                        ),
+                        "Server2 did not publish its bounded shutdown report",
+                    )
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    report_line = next(
+                        line for line in output.splitlines()
+                        if line.startswith("server2 shutdown report: "))
+                    report = json.loads(report_line.split(": ", 1)[1])
+                    self.assertTrue(report["timed_out"],
+                                    "uninterruptible executor work must be reported as timed out")
+                    self.assertIsNone(
+                        proc.poll(),
+                        "process unexpectedly exited despite its non-daemon executor worker still blocked",
+                    )
+
+                    # The external supervisor is the only layer able to impose
+                    # a hard upper bound on this permanently held Python thread.
+                    proc.kill()
+                    proc.wait(timeout=3)
+                    self.assertTrue(self._wait_for(lambda: self._can_bind(main_port)))
+                    self.assertTrue(self._wait_for(lambda: self._can_bind(health_port)))
+                    self.assertTrue(self._wait_for(lambda: self._can_bind(udp_port, socket.SOCK_DGRAM)))
+                finally:
+                    if client is not None:
+                        try:
+                            client.close()
+                        except OSError:
+                            pass
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+
     def test_permanent_sqlite_schema_lock_is_bounded_and_process_releases_all_listeners(self):
         main_port = self._free_port()
         health_port = self._free_port()
