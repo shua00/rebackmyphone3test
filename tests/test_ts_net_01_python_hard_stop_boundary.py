@@ -42,15 +42,29 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
             except OSError:
                 return False
 
-    def _local_ipv4(self):
-        # Resolve the address selected by the host routing table without
-        # sending a packet; both services may bind the LAN-facing address.
+    def _connect_when_ready(self, port, timeout=5.0):
+        # Service binding differs: chat commonly binds wildcard while Rescue2
+        # may bind the selected LAN address. Try loopback and the routed source
+        # address until a real TCP connect succeeds.
+        hosts = ["127.0.0.1"]
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             try:
                 probe.connect(("192.0.2.1", 9))
-                return probe.getsockname()[0]
+                routed = probe.getsockname()[0]
+                if routed not in hosts:
+                    hosts.append(routed)
             except OSError:
-                return "127.0.0.1"
+                pass
+        deadline = time.monotonic() + timeout
+        last_error = None
+        while time.monotonic() < deadline:
+            for host in hosts:
+                try:
+                    return socket.create_connection((host, port), timeout=0.25)
+                except OSError as exc:
+                    last_error = exc
+            time.sleep(0.025)
+        raise AssertionError("HTTP listener did not accept a connection: %r" % last_error)
 
     def _child_script(self, service):
         if service == "chat":
@@ -130,8 +144,8 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                                 self._wait(lambda: not self._can_bind(udp, socket.SOCK_DGRAM)),
                                 service + " UDP listener did not bind",
                             )
-                            client = socket.create_connection((self._local_ipv4(), tcp), timeout=3)
-                            client.sendall(b"GET /held HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n")
+                            client = self._connect_when_ready(tcp)
+                            client.sendall(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n")
                             self.assertTrue(
                                 self._wait(lambda: Path(tmp, "handler-started").exists()),
                                 service + " permanently held HTTP handler did not start; log="
