@@ -43,6 +43,9 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                 new java.util.concurrent.atomic.AtomicInteger();
         final java.util.concurrent.atomic.AtomicInteger wifiAttempts =
                 new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger unregisterAttempts =
+                new java.util.concurrent.atomic.AtomicInteger();
+        volatile int failUnregisterAt;
 
         RecordingRegistrar() {
             this(2);
@@ -89,6 +92,10 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
 
         @Override public void unregister(ConnectivityManager manager,
                 ConnectivityManager.NetworkCallback callback) {
+            int attempt = unregisterAttempts.incrementAndGet();
+            if (attempt == failUnregisterAt) {
+                throw new IllegalStateException("injected unregister failure " + attempt);
+            }
             synchronized (registered) {
                 registered.remove(callback);
             }
@@ -266,6 +273,52 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             registrar.allowFirstDefault.countDown();
             if (releaseThread != null) releaseThread.join(5000);
             if (controller != null && !destroyInvoked) controller.destroy();
+            registrar.clear();
+        }
+    }
+
+    @Test
+    public void defaultUnregisterFailureMustNotSkipWifiCallbackCleanup() throws Exception {
+        assertIndependentUnregisterFailure(true);
+    }
+
+    @Test
+    public void wifiUnregisterFailureMustNotUndoDefaultCallbackCleanup() throws Exception {
+        assertIndependentUnregisterFailure(false);
+    }
+
+    private void assertIndependentUnregisterFailure(boolean failDefault) throws Exception {
+        RecordingRegistrar registrar = new RecordingRegistrar(1);
+        StartupInjectedService.registrar = registrar;
+        ServiceController<StartupInjectedService> controller = null;
+        try {
+            controller = Robolectric.buildService(StartupInjectedService.class).create();
+            StartupInjectedService service = controller.get();
+            registrar.allowFirstDefault.countDown();
+            assertTrue("startup must register both callback observers",
+                    registrar.registrationFinished.await(5, TimeUnit.SECONDS));
+            assertEquals(2, registrar.registeredCount());
+            registrar.failUnregisterAt = failDefault ? 1 : 2;
+
+            controller.destroy();
+
+            assertEquals("each callback unregister must be attempted independently",
+                    2, registrar.unregisterAttempts.get());
+            assertEquals("only the callback whose unregister failed may remain registered",
+                    1, registrar.registeredCount());
+            if (failDefault) {
+                assertNotNull("failed default callback handle must be retained",
+                        field(service, "networkCallback"));
+                assertNull("successful Wi-Fi callback unregister must clear its handle",
+                        field(service, "wifiLanNetworkCallback"));
+            } else {
+                assertNull("successful default callback unregister must clear its handle",
+                        field(service, "networkCallback"));
+                assertNotNull("failed Wi-Fi callback handle must be retained",
+                        field(service, "wifiLanNetworkCallback"));
+            }
+        } finally {
+            if (controller != null) controller.destroy();
             registrar.clear();
         }
     }
