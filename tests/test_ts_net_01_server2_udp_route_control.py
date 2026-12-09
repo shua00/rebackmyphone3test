@@ -113,7 +113,7 @@ class Server2UdpRouteControlTests(unittest.TestCase):
                         log_path.read_text(encoding="utf-8", errors="replace")[-8000:],
                     )
                     status, _ = self._http(port, "POST", "/api/control", {
-                        "action": "force_report", "target_ip": "all", "payload": "",
+                        "action": "force_report", "target_ip": target_ip, "payload": "",
                     })
                     self.assertEqual(200, status)
                     targets_path = Path(tmp) / "udp-targets.txt"
