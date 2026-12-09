@@ -12,6 +12,7 @@ on:
       - "main"
       - "master"
       - "feature/lan-p2p-v2-only"
+      - "test/android-r-reg-*"
     paths:
       # Android source and build inputs
       - "app/**"
