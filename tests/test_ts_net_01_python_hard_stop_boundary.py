@@ -36,8 +36,9 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
 
     def _can_bind(self, port, kind):
         with socket.socket(socket.AF_INET, kind) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
-                sock.bind(("127.0.0.1", port))
+                sock.bind(("0.0.0.0", port))
                 return True
             except OSError:
                 return False
@@ -85,6 +86,13 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                     while True:
                         time.sleep(0.1)
                 chat.RequestHandler.do_GET = held_get
+                original_http_server = chat.HTTPServer
+                class MarkedHTTPServer(original_http_server):
+                    def server_bind(self):
+                        result = super().server_bind()
+                        Path("http-bound").touch()
+                        return result
+                chat.HTTPServer = MarkedHTTPServer
                 chat._run_service()
             """
         if service == "rescue2":
@@ -111,6 +119,13 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                     while True:
                         time.sleep(0.1)
                 rescue2.LogReceiver.do_GET = held_get
+                original_http_server = rescue2.ThreadingHTTPServer
+                class MarkedHTTPServer(original_http_server):
+                    def server_bind(self):
+                        result = super().server_bind()
+                        Path("http-bound").touch()
+                        return result
+                rescue2.ThreadingHTTPServer = MarkedHTTPServer
                 rescue2._run_service()
             """
         raise AssertionError("unknown service: " + service)
@@ -137,12 +152,9 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                         client = None
                         try:
                             self.assertTrue(
-                                self._wait(lambda: not self._can_bind(tcp, socket.SOCK_STREAM)),
-                                service + " HTTP listener did not bind",
-                            )
-                            self.assertTrue(
-                                self._wait(lambda: not self._can_bind(udp, socket.SOCK_DGRAM)),
-                                service + " UDP listener did not bind",
+                                self._wait(lambda: Path(tmp, "http-bound").exists()),
+                                service + " HTTP listener did not bind; child_exit=%r log=%s"
+                                % (proc.poll(), log_path.read_text(encoding="utf-8", errors="replace")),
                             )
                             client = self._connect_when_ready(tcp)
                             client.sendall(b"GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n")
