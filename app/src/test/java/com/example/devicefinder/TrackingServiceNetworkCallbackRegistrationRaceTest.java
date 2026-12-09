@@ -359,6 +359,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                 Robolectric.buildService(StartupInjectedService.class).create();
         try {
             StartupInjectedService service = controller.get();
+            registrar.allowFirstDefault.countDown();
             assertTrue("startup must complete the initial callback pair",
                     registrar.registrationFinished.await(5, TimeUnit.SECONDS));
             ConnectivityManager manager =
@@ -390,10 +391,10 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             assertNotNull(field(service, "wifiLanNetworkCallback"));
             assertEquals("retry must clean stale handle before creating a fresh pair",
                     2, registrar.registeredCount());
-            assertEquals("default callback must be registered exactly twice total",
-                    2, registrar.defaultAttempts.get());
-            assertEquals("Wi-Fi callback must be attempted twice total",
-                    2, registrar.wifiAttempts.get());
+            assertEquals("default callback must be registered once initially, once on failed pair, and once on retry",
+                    3, registrar.defaultAttempts.get());
+            assertEquals("Wi-Fi callback must be attempted once initially, once on failed pair, and once on retry",
+                    3, registrar.wifiAttempts.get());
             assertTrue("complete pair state must be published only after both registrations",
                     (Boolean) field(service, "networkCallbacksRegistered"));
             assertFalse("the stale callback must not remain in the system-side set",
@@ -413,6 +414,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                 Robolectric.buildService(StartupInjectedService.class).create();
         try {
             StartupInjectedService first = firstController.get();
+            oldRegistrar.allowFirstDefault.countDown();
             assertTrue(oldRegistrar.registrationFinished.await(5, TimeUnit.SECONDS));
             oldRegistrar.failUnregisterAt = oldRegistrar.unregisterAttempts.get() + 1;
             firstController.destroy();
@@ -429,6 +431,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                     Robolectric.buildService(StartupInjectedService.class).create();
             try {
                 StartupInjectedService second = secondController.get();
+                newRegistrar.allowFirstDefault.countDown();
                 assertTrue("new Service must register after draining old process-owned callback",
                         newRegistrar.registrationFinished.await(5, TimeUnit.SECONDS));
                 assertEquals("old callback must be removed by its original registrar",
