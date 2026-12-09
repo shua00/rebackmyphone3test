@@ -211,6 +211,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
         RecordingRegistrar registrar = new RecordingRegistrar(1);
         StartupInjectedService.registrar = registrar;
         ServiceController<StartupInjectedService> controller = null;
+        boolean destroyInvoked = false;
         Thread releaseThread = null;
         CountDownLatch releaseAfterDestroyReturns = new CountDownLatch(1);
         try {
@@ -235,6 +236,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             // Candidate onDestroy waits on the registration lock. The helper releases the
             // blocked IPC only after destroy returns, or after a bounded timeout to avoid hangs.
             controller.destroy();
+            destroyInvoked = true;
             boolean destroyReturnedBeforeRegistrationFinished =
                     registrar.registrationFinished.getCount() > 0;
             assertFalse("Destroy must not return while the registration IPC is still in flight",
@@ -255,7 +257,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             releaseAfterDestroyReturns.countDown();
             registrar.allowFirstDefault.countDown();
             if (releaseThread != null) releaseThread.join(5000);
-            if (controller != null) controller.destroy();
+            if (controller != null && !destroyInvoked) controller.destroy();
             registrar.clear();
         }
     }
