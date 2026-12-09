@@ -172,6 +172,8 @@ public class TrackingService extends Service implements LocationListener {
     private LocationManager locationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ConnectivityManager.NetworkCallback networkCallback;
+    // Serializes callback registration with every teardown boundary.
+    private final Object networkCallbackRegistrationLock = new Object();
     // Observe Wi-Fi LAN separately: the default route may remain on cellular.
     private ConnectivityManager.NetworkCallback wifiLanNetworkCallback;
 
@@ -4838,7 +4840,9 @@ public class TrackingService extends Service implements LocationListener {
         NetworkCallbackRegistrar registrar = networkCallbackRegistrar;
         registrar.onRegistrationAttempt();
         try {
-        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            synchronized (networkCallbackRegistrationLock) {
+                if (serviceDestroyed) return;
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         // Registration is a pair: default-route and all-Wi-Fi observers must both exist.
         if (networkCallback != null && wifiLanNetworkCallback != null) return;
@@ -4936,6 +4940,7 @@ public class TrackingService extends Service implements LocationListener {
             wifiLanNetworkCallback = null;
             FileLogger.log(this, "NETWORK", "❌ 网络回调成对注册失败，已回滚并等待自愈重试: " + e.getMessage());
         }
+            }
         } finally {
             registrar.onRegistrationFinished();
         }
@@ -11072,7 +11077,9 @@ public class TrackingService extends Service implements LocationListener {
         logLifecycle("SERVICE_DESTROY", "isForegroundStarted=" + isForegroundStarted);
         FileLogger.log(this, "SERVICE", "🛑 服务销毁");
         lanDispatchGate.closeService(() -> {
-            serviceDestroyed = true;
+            synchronized (networkCallbackRegistrationLock) {
+                serviceDestroyed = true;
+            }
             revokeAllLanPathResourceOwnersForService();
         });
         // Serialize with scheduleNextReport so no stale hardware alarm survives teardown.
