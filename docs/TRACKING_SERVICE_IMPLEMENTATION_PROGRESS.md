@@ -178,3 +178,35 @@
 3. 建立 Baseline/Candidate 对照，至少覆盖部分注册失败后的回滚失败、后续重试、onDestroy 失败后转交 owner、新 Service 注册前清理旧 callback、API 23/24/25 路径。
 4. 增加 `onTaskRemoved()` 对 Alarm/Job 调度请求及参数的应用侧测试；不将 Robolectric 结果描述为 Android 系统真实触发或服务复活证据。
 5. 保留并回归 R-REG-1～R-REG-3 现有测试；完成 Candidate 全量 Android 测试和 CI 后，再讨论 Stage 0 Exit。生产分支继续冻结。
+
+
+### Candidate 实施批次：Run #217 callback cleanup 机制恢复（2026-12-09）
+
+**当前测试分支 HEAD：** `29a7dbd77134081b52491d5faaf2e0ac1e947c69`。
+
+**已提交的 Candidate 改动：**
+
+- 运行时代码提交：`928bb5ad383c873b1d42e7277808e15feef1c639`；`TrackingService.java` Blob：`c079079de65019ff2a448cefeb91e1ab55b5bd71`。
+- 新增进程级 `NetworkCallbackCleanupOwner`：复用主 Looper Handler，按 1s/5s/30s/120s/600s 有界退避；预算耗尽仍保留待清理项，后续 Service 注册前同步重试。
+- Callback 改为 static 类并只通过 `WeakReference<TrackingService>` 访问 Service。
+- 注册前先清理进程级遗留句柄；清理不确定时 fail closed，不发布新 callback pair。
+- 当前 Service 的部分注册回滚仅清除已确认注销的句柄；`onDestroy()` 注销失败时把未确认句柄移交进程级 owner。
+- 保留 R-REG-1/R-REG-2 的注册锁与销毁屏障，并保留 R-REG-3 两项注销异常独立处理。
+
+**新增/调整测试：**
+
+- `TrackingServiceNetworkCallbackRegistrationRaceTest`：覆盖部分注册失败 + 回滚失败后的句柄保留、后续重试、销毁后转交 owner、新 Service 注册前清理遗留 callback，以及 static/WeakReference/退避 Handler 契约。
+- 新增 `TrackingServiceTaskRemovedTest.java` Blob：`545c40859d34b557e98484088f5f01945f2f8567`，验证 `onTaskRemoved()` 应用侧请求安排延迟 Alarm、Job 及 10 分钟防抖；不声称系统真实触发或 Service 真实复活。
+- 为静态 Callback 提取更新 Python 源码契约测试，使其检查 Callback 类本体，不再假设实现必须是 `registerNetworkCallback()` 内的匿名类。
+
+**CI 记录：**
+
+| Run | 结果 | 判读 |
+|---|---|---|
+| #357 / `48298722401` | failure | Python 静态源码契约仍定位匿名 Callback，Android build skipped。 |
+| #358 / `48299201310` | failure | 静态契约适配尚有 3 处定位/旧变量名问题，Android build skipped。 |
+| #359 / `48299462137` | success | Python/Windows/仿真通过；因提交只修改测试文件，Android build skipped。 |
+| #360 / `48299743639` | success | Python/Windows/仿真通过；Android build skipped。 |
+| #361 / `48299989640` | `in_progress`（最后核查时） | Python、Windows Socket、双平台仿真及 Rescue2 检查通过；Android `testDebugUnitTest assembleDebug assembleRelease -PincludeDiagnostics=false` 正在执行，尚未取得最终结论。 |
+
+**当前判定：** Candidate 运行时代码已提交，但尚未达到 VERIFIED。Run #361 Android build 未完成前，不宣称 Java/Robolectric 测试通过；生产仓库与生产分支未修改。
