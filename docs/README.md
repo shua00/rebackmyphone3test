@@ -36,7 +36,7 @@
 | [TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md](TRACKING_SERVICE_IMPLEMENTATION_PROGRESS.md) | TrackingService 专题的唯一进度接续入口：基线、批次、提交、测试/CI/真机证据、成本记录和下一步。 |
 | [TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md) | TrackingService 及其内部组件的状态、线程、执行器、回调、Socket、锁、计时任务和持久化资源所有权契约；为未来功能模块提供安全接入边界。 |
 | [TS_LC_01_02_REGISTRATION_DESTROY_RACE.md](TS_LC_01_02_REGISTRATION_DESTROY_RACE.md) | NetworkCallback 注册与 onDestroy 并发竞态 R-REG-1～R-REG-3 的隔离 Baseline/Candidate 证据记录；不代表生产分支已修复。 |
-| [TS_LC_01_04_TASK_REMOVED_OBSERVATION.md](TS_LC_01_04_TASK_REMOVED_OBSERVATION.md) | R-REG-4 最近任务划除后的 Service/NetworkCallback/Alarm/Job 真机观察协议；当前为待执行观察项，不是已确认缺陷。 |
+| [TS_LC_01_04_TASK_REMOVED_OBSERVATION.md](TS_LC_01_04_TASK_REMOVED_OBSERVATION.md) | R-REG-4 最近任务划除后的 Service/NetworkCallback/Alarm/Job 真机观察记录与协议；已记录两次 Note8 和一次 ZTE 观察，当前为部分证据、观察阶段停止，非已确认缺陷。 |
 
 ## 2. 项目级架构与跨模块规范
 
