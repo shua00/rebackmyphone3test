@@ -1537,6 +1537,7 @@ public class TrackingServiceLifecycleTest {
 
 
     @Test
+    // Guards the no-LAN early return before any socket/Listener allocation.
     public void noUsablePrimaryPathDoesNotCreateListenerOrSocket() throws Exception {
         ServiceController<TrackingService> controller =
                 Robolectric.buildService(TrackingService.class).create();
