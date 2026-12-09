@@ -29,3 +29,12 @@ Status: Candidate implementation in progress; not production-applied.
 - Full Python CI on this Candidate branch.
 - Review of all Server2 IP consumers for any remaining routing use of HTTP `source_ip`.
 - Production application remains prohibited until Stage 0 exit and explicit authorization.
+
+
+## Dynamic verification: real HTTP report completion inversion
+
+A new real-service test starts an isolated Server2 subprocess and real TCP HTTP listener. The older report is paused after its database commit; a newer report publishes first; then the older request is released. The final live IP is read back through GET /api/cmd_status.
+
+- The pinned production Baseline is expected to reproduce the stale overwrite (192.168.1.10).
+- The Candidate is expected to retain the newer snapshot (192.168.1.20).
+- This test does not claim Armbian/systemd field validation and does not yet cover the UDP /api/control send path.

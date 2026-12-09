@@ -5,9 +5,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SOURCE_ROOT = os.path.abspath(os.environ.get("TS_NET_SOURCE_ROOT", ROOT))
 import sys
-sys.path.insert(0, SOURCE_ROOT)
+sys.path.insert(0, ROOT)
 import server2
 
 BASELINE = os.environ.get("TS_NET_EXPECT_PRODUCTION_BASELINE") == "1"
