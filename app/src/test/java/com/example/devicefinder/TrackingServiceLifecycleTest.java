@@ -1535,4 +1535,38 @@ public class TrackingServiceLifecycleTest {
         }
     }
 
+
+    @Test
+    public void noUsablePrimaryPathDoesNotCreateListenerOrSocket() throws Exception {
+        ServiceController<TrackingService> controller =
+                Robolectric.buildService(TrackingService.class).create();
+        try {
+            TrackingService service = controller.get();
+            Thread startup = (Thread) field(service, "startupThread");
+            if (startup != null) {
+                startup.interrupt();
+                startup.join(1000L);
+            }
+            setField(service, "lanChatListenerPathPlan", null);
+            setField(service, "wifiLanFingerprint", "NO_WIFI");
+            setField(service, "isListeningForRescue", false);
+            setField(service, "activeLanChatListenerInstance", null);
+            setField(service, "rescueSocketRef", null);
+
+            Method start = TrackingService.class.getDeclaredMethod("startRescueListener");
+            start.setAccessible(true);
+            start.invoke(service);
+
+            assertFalse("no usable path must not mark Primary Listener active",
+                    booleanField(service, "isListeningForRescue"));
+            assertNull("no usable path must not publish a Listener instance",
+                    field(service, "activeLanChatListenerInstance"));
+            assertNull("no usable path must not publish a UDP ingress Socket",
+                    field(service, "rescueSocketRef"));
+        } finally {
+            controller.destroy();
+        }
+    }
+
+
 }

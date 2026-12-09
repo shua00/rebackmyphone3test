@@ -8443,3 +8443,34 @@ while True:
                         if receiver.poll() is None:
                             receiver.terminate()
                         receiver.communicate(timeout=5)
+
+
+class AndroidLanListenerAndAckIngressGovernanceTests(unittest.TestCase):
+    def test_noop_already_listening_path_does_not_schedule_eight_second_recheck(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        source = (repo_root / "app/src/main/java/com/example/devicefinder/TrackingService.java").read_text(encoding="utf-8")
+        trigger = extract_java_method(source, "private void triggerRescueListener(")
+        self.assertIn("if (alreadyListening)", trigger)
+        self.assertNotIn("scheduleLanChatTask", trigger)
+        self.assertNotIn("rescueListenerRetryScheduled", source)
+
+    def test_primary_listener_is_deferred_without_a_usable_lan_path(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        source = (repo_root / "app/src/main/java/com/example/devicefinder/TrackingService.java").read_text(encoding="utf-8")
+        start = extract_java_method(source, "private void startRescueListener(")
+        guard = "if (!LanChatListenerPathFingerprintPolicy.requiresIngressLease(listenerPathFingerprint))"
+        self.assertIn(guard, start)
+        self.assertLess(start.index(guard), start.index("new LanChatListenerInstance"))
+
+    def test_ack_ingress_receipt_is_exact_route_scoped_and_never_grants_old_socket_send(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        source = (repo_root / "app/src/main/java/com/example/devicefinder/TrackingService.java").read_text(encoding="utf-8")
+        capture = extract_java_method(source, "private AckIngressReceipt captureAckIngressReceipt(")
+        fragment_ack = extract_java_method(source, "private void processAuthenticatedLanChatFragmentAck(")
+        final_ack = extract_java_method(source, "private void processAuthenticatedLanChatAck(")
+        self.assertIn("context.dispatch(lanDispatchGate, lanPathLifecycle", capture)
+        self.assertIn("binding.listener.resourceOwner != context.resourceOwner", capture)
+        self.assertIn("ackReceipt.matches(", fragment_ack)
+        self.assertIn("ackReceipt.matches(", final_ack)
+        self.assertIn("!ingressContext.isCurrent() && !receiptAdmitted", fragment_ack)
+        self.assertIn("!ingressContext.isCurrent() && !receiptAdmitted", final_ack)
