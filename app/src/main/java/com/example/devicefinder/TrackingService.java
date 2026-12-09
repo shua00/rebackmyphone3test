@@ -174,6 +174,51 @@ public class TrackingService extends Service implements LocationListener {
     private ConnectivityManager.NetworkCallback networkCallback;
     // Observe Wi-Fi LAN separately: the default route may remain on cellular.
     private ConnectivityManager.NetworkCallback wifiLanNetworkCallback;
+
+    // Minimal injectable seam: production delegates directly to ConnectivityManager.
+    // Tests can observe the exact callback registration set and block an in-flight IPC.
+    interface NetworkCallbackRegistrar {
+        void onRegistrationAttempt();
+        void onRegistrationFinished();
+        void registerDefault(ConnectivityManager manager,
+                ConnectivityManager.NetworkCallback callback,
+                android.net.NetworkRequest legacyFallbackRequest);
+        void register(ConnectivityManager manager, android.net.NetworkRequest request,
+                ConnectivityManager.NetworkCallback callback);
+        void unregister(ConnectivityManager manager,
+                ConnectivityManager.NetworkCallback callback);
+    }
+
+    private static final NetworkCallbackRegistrar SYSTEM_NETWORK_CALLBACK_REGISTRAR =
+            new NetworkCallbackRegistrar() {
+        @Override public void onRegistrationAttempt() { }
+        @Override public void onRegistrationFinished() { }
+        @Override public void registerDefault(ConnectivityManager manager,
+                ConnectivityManager.NetworkCallback callback,
+                android.net.NetworkRequest legacyFallbackRequest) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                manager.registerDefaultNetworkCallback(callback);
+            } else {
+                manager.registerNetworkCallback(legacyFallbackRequest, callback);
+            }
+        }
+        @Override public void register(ConnectivityManager manager,
+                android.net.NetworkRequest request,
+                ConnectivityManager.NetworkCallback callback) {
+            manager.registerNetworkCallback(request, callback);
+        }
+        @Override public void unregister(ConnectivityManager manager,
+                ConnectivityManager.NetworkCallback callback) {
+            manager.unregisterNetworkCallback(callback);
+        }
+    };
+    private volatile NetworkCallbackRegistrar networkCallbackRegistrar =
+            SYSTEM_NETWORK_CALLBACK_REGISTRAR;
+
+    void setNetworkCallbackRegistrarForTest(NetworkCallbackRegistrar registrar) {
+        networkCallbackRegistrar = registrar == null
+                ? SYSTEM_NETWORK_CALLBACK_REGISTRAR : registrar;
+    }
     // OEM hotspot/AP transitions may not surface as ConnectivityManager Wi-Fi Networks.
     // This receiver is event-only: it refreshes candidate metadata, never starts workers itself.
     private BroadcastReceiver lanHotspotStateReceiver;
@@ -4790,17 +4835,20 @@ public class TrackingService extends Service implements LocationListener {
     }
 
     private void registerNetworkCallback() {
+        NetworkCallbackRegistrar registrar = networkCallbackRegistrar;
+        registrar.onRegistrationAttempt();
+        try {
         ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         // Registration is a pair: default-route and all-Wi-Fi observers must both exist.
         if (networkCallback != null && wifiLanNetworkCallback != null) return;
         try {
             if (networkCallback != null) {
-                try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+                try { registrar.unregister(cm, networkCallback); } catch (Exception ignored) {}
                 networkCallback = null;
             }
             if (wifiLanNetworkCallback != null) {
-                try { cm.unregisterNetworkCallback(wifiLanNetworkCallback); } catch (Exception ignored) {}
+                try { registrar.unregister(cm, wifiLanNetworkCallback); } catch (Exception ignored) {}
                 wifiLanNetworkCallback = null;
             }
             {
@@ -4844,13 +4892,13 @@ public class TrackingService extends Service implements LocationListener {
                 // Android 7.0+ 可直接观察默认网络；Android 5/6 使用 INTERNET 请求回调
                 // 兼容旧系统。旧系统回调可能覆盖多个候选网络，刷新逻辑始终重新读取系统当前默认网络。
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    cm.registerDefaultNetworkCallback(networkCallback);
+                    registrar.registerDefault(cm, networkCallback, null);
                 } else {
                     android.net.NetworkRequest defaultNetworkRequest =
                             new android.net.NetworkRequest.Builder()
                                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                                     .build();
-                    cm.registerNetworkCallback(defaultNetworkRequest, networkCallback);
+                    registrar.registerDefault(cm, networkCallback, defaultNetworkRequest);
                 }
                 // Observe all Wi-Fi networks even when the active default network is cellular.
                 wifiLanNetworkCallback = new ConnectivityManager.NetworkCallback() {
@@ -4874,22 +4922,24 @@ public class TrackingService extends Service implements LocationListener {
                 android.net.NetworkRequest wifiRequest = new android.net.NetworkRequest.Builder()
                         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                         .build();
-                cm.registerNetworkCallback(wifiRequest, wifiLanNetworkCallback);
+                registrar.register(cm, wifiRequest, wifiLanNetworkCallback);
             }
         } catch (Exception e) {
             // Roll back the other observer too if either half of the pair failed.
             if (networkCallback != null) {
-                try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+                try { registrar.unregister(cm, networkCallback); } catch (Exception ignored) {}
             }
             if (wifiLanNetworkCallback != null) {
-                try { cm.unregisterNetworkCallback(wifiLanNetworkCallback); } catch (Exception ignored) {}
+                try { registrar.unregister(cm, wifiLanNetworkCallback); } catch (Exception ignored) {}
             }
             networkCallback = null;
             wifiLanNetworkCallback = null;
             FileLogger.log(this, "NETWORK", "❌ 网络回调成对注册失败，已回滚并等待自愈重试: " + e.getMessage());
         }
+        } finally {
+            registrar.onRegistrationFinished();
+        }
     }
-
     // The debounce timer runs on the main Handler, but network IPC, offline queue
     // flush and LAN recovery are maintenance work and must not run on the UI thread.
     private final Runnable networkRefreshRunnable = () -> executeMaintenance("network-refresh", () -> {
@@ -11123,9 +11173,12 @@ public class TrackingService extends Service implements LocationListener {
         handler.removeCallbacks(networkRefreshRunnable);
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) cm.unregisterNetworkCallback(networkCallback);
+            NetworkCallbackRegistrar registrar = networkCallbackRegistrar;
+            if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                registrar.unregister(cm, networkCallback);
+            }
             if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                cm.unregisterNetworkCallback(wifiLanNetworkCallback);
+                registrar.unregister(cm, wifiLanNetworkCallback);
             }
         } catch (Exception ignored) {}
     }
