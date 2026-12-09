@@ -43,15 +43,22 @@
 - 静态 callback 使用 WeakReference；
 - API 23/24/25 注册失败回滚、注销失败及重试测试。
 
-这些是历史分支已验证的治理实现，不代表当前生产 Blob 已包含。本轮 R-REG-1 Candidate 尚未移植这批治理代码；后续必须在隔离 Candidate 单独回移并运行历史测试回归，重点验证 R-REG-3。
+这些是历史分支已验证的治理实现，不代表当前生产 Blob 已包含。当前 R-REG-3 Candidate 已有独立的注销异常隔离实现并通过 Run #353；Run #217 的句柄保留/有界重试/弱引用及 API 23/24/25 历史测试仍需在当前 Candidate 上逐项核对，避免重复实现或遗漏回归。
+
+## 当前接续计划
+
+1. 读取当前 Candidate 的实际源码和测试树，确认 R-REG-1～R-REG-3 的测试与实现，不以本文件旧描述替代远端现状。
+2. 对 Run #217 历史实现做逐项差分，判断哪些机制已存在、哪些缺失、哪些与当前 Candidate 设计冲突。
+3. 形成最小回归方案后，在测试仓库执行 Baseline/Candidate 和完整 Android 测试；不直接把历史分支整体合并。
+4. R-REG-4 的真机观察结果以 [TaskRemoved 观察记录](TS_LC_01_04_TASK_REMOVED_OBSERVATION.md) 为准。
 
 ## 未关闭项
 
 | ID | 状态 |
 |---|---|
-| R-REG-1 | 隔离 Candidate 修复并通过 Baseline/Candidate 对照 |
-| R-REG-2 | 待验证注册 IPC 与 onDestroy 交错 |
-| R-REG-3 | 待回移 Run #217 治理并验证两项注销独立失败 |
-| R-REG-4 | TaskRemoved 生命周期观察项，不计为已确认缺陷 |
+| R-REG-1 | 隔离 Candidate 修复并通过 Baseline/Candidate 对照（Run #337/#338） |
+| R-REG-2 | 隔离 Candidate 修复并通过 Baseline/Candidate 对照（Run #348/#349） |
+| R-REG-3 | Candidate 注销异常隔离已通过（Run #350/#351/#353）；Run #217 历史句柄保留/重试治理仍需在当前 Candidate 单独复核回归 |
+| R-REG-4 | 真机观察阶段停止，`FIELD_OBSERVATION_STOPPED / PARTIAL_EVIDENCE`；不属于已确认缺陷，也未完整关闭 |
 
 Robolectric 结果是 Android framework 模拟集成证据，不等同于真机系统服务压力测试。不得将本 Candidate 结果描述为生产修复或 Stage 0 Exit。
