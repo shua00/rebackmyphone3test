@@ -95,14 +95,22 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
         }
 
         private void awaitRelease() {
-            try {
-                if (!allowFirstDefault.await(15, TimeUnit.SECONDS)) {
+            // Model a synchronous system registration IPC: interrupting the Service startup
+            // thread must not cancel the in-flight registration before the test releases it.
+            boolean interrupted = false;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (allowFirstDefault.getCount() != 0) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
                     throw new IllegalStateException("test did not release first default registration");
                 }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("registration barrier interrupted", interrupted);
+                try {
+                    allowFirstDefault.await(remaining, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
             }
+            if (interrupted) Thread.currentThread().interrupt();
         }
 
         int registeredCount() {
