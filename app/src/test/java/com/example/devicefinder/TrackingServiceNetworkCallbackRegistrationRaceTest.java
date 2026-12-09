@@ -24,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+// Assertions observe the registrar's system-side callback set, not Java fields alone.
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class TrackingServiceNetworkCallbackRegistrationRaceTest {
