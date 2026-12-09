@@ -62,3 +62,16 @@
 | R-REG-4 | 真机观察阶段停止，`FIELD_OBSERVATION_STOPPED / PARTIAL_EVIDENCE`；不属于已确认缺陷，也未完整关闭 |
 
 Robolectric 结果是 Android framework 模拟集成证据，不等同于真机系统服务压力测试。不得将本 Candidate 结果描述为生产修复或 Stage 0 Exit。
+
+
+## 当前 Candidate 对 Run #217 的只读差分（2026-12-09）
+
+- 当前分支 HEAD：`025e6d6d0cc74849999f885959810241ec99e463`。
+- 当前 Candidate `TrackingService.java` Blob：`8f0dfcc6184a86cfce91af17f8bee8d177d90df4`。
+- Run #217 历史 `TrackingService.java` Blob：`c2a77b1e991d16fe794e7424f643f922c7956adb`。
+
+当前 Candidate 已有 R-REG-1 注册互斥、R-REG-2 注册 IPC 与销毁屏障、R-REG-3 两项 onDestroy 注销异常隔离；但与 Run #217 相比，当前源码未包含进程级 `NetworkCallbackCleanupOwner`、有界退避重试、静态 WeakReference Callback，以及新 Service 注册前清理遗留 callback 的 fail-closed 路径。
+
+另外，当前 Candidate 的注册旧句柄清理和成对注册失败回滚路径，在 unregister 抛异常时仍会清空字段；这与 Run #217 的“只清除已确认注销的句柄”语义不同。当前测试树也未包含 Run #217 的 `TrackingServiceNetworkCallbackLifecycleTest` 与 `TrackingServiceNetworkCallbackRegistrationRollbackTest`。
+
+这是一项**测试 Candidate 的静态差分结果**，不是生产分支缺陷结论。下一批应先复用当前 `NetworkCallbackRegistrar` seam 建立可观察系统侧 callback 集合的对照测试，再按最小差异恢复历史治理机制；不得整体 cherry-pick 历史提交，也不得改变生产 Baseline。
