@@ -11185,15 +11185,30 @@ public class TrackingService extends Service implements LocationListener {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             NetworkCallbackRegistrar registrar = networkCallbackRegistrar;
-            if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                registrar.unregister(cm, networkCallback);
-                networkCallback = null;
+            if (cm != null && networkCallback != null
+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                try {
+                    registrar.unregister(cm, networkCallback);
+                    networkCallback = null;
+                } catch (Exception unregisterDefaultFailure) {
+                    FileLogger.log(this, "NETWORK", "❌ default NetworkCallback 注销失败，保留句柄: "
+                            + unregisterDefaultFailure.getMessage());
+                }
             }
-            if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                registrar.unregister(cm, wifiLanNetworkCallback);
-                wifiLanNetworkCallback = null;
+            if (cm != null && wifiLanNetworkCallback != null
+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                try {
+                    registrar.unregister(cm, wifiLanNetworkCallback);
+                    wifiLanNetworkCallback = null;
+                } catch (Exception unregisterWifiFailure) {
+                    FileLogger.log(this, "NETWORK", "❌ Wi-Fi NetworkCallback 注销失败，保留句柄: "
+                            + unregisterWifiFailure.getMessage());
+                }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception cleanupSetupFailure) {
+            FileLogger.log(this, "NETWORK", "❌ NetworkCallback 清理初始化失败: "
+                    + cleanupSetupFailure.getMessage());
+        }
     }
 
     // ★ 补丁3：无痕极速复活（划掉后台后 2 秒内由 AlarmManager + JobScheduler 双路拉活）
