@@ -177,7 +177,8 @@ class Server2UdpRouteControlTests(unittest.TestCase):
             local_ip = route_probe.getsockname()[0]
         finally:
             route_probe.close()
-        if not local_ip or local_ip.startswith("127.") or local_ip == "0.0.0.0":
+        if (not local_ip or local_ip.startswith("127.") or local_ip.startswith("169.254.")
+                or local_ip == "0.0.0.0"):
             self.skipTest("runner has no non-loopback IPv4 route for UDP ingress test")
 
         http_port = self._free_port()
@@ -207,6 +208,32 @@ class Server2UdpRouteControlTests(unittest.TestCase):
                 if hasattr(server2, "_start_v2_recovery_retry_worker"):
                     server2._start_v2_recovery_retry_worker = lambda: None
                 server2.CONTROL_AUTH_ENABLED = False
+                original_decode_packet = server2.decode_packet
+                def traced_decode_packet(data, secret):
+                    try:
+                        return original_decode_packet(data, secret)
+                    except Exception as exc:
+                        Path(os.environ["TS_NET_TMP"], "udp-decode-error").write_text(
+                            type(exc).__name__ + ": " + str(exc), encoding="utf-8")
+                        raise
+                server2.decode_packet = traced_decode_packet
+                original_packet_handler = server2._V2_PACKET_DISPATCHER._handler
+                def traced_packet_handler(envelope, sock, addr):
+                    Path(os.environ["TS_NET_TMP"], "udp-dispatch.json").write_text(
+                        json.dumps({"envelope": envelope, "addr": addr}), encoding="utf-8")
+                    try:
+                        return original_packet_handler(envelope, sock, addr)
+                    except Exception as exc:
+                        Path(os.environ["TS_NET_TMP"], "udp-handler-error").write_text(
+                            type(exc).__name__ + ": " + str(exc), encoding="utf-8")
+                        raise
+                    finally:
+                        with server2.state_lock:
+                            snapshot = dict(server2.ALL_DEVICES_STATUS.get("android-route-probe", {}))
+                        Path(os.environ["TS_NET_TMP"], "udp-state.json").write_text(
+                            json.dumps(snapshot, default=str), encoding="utf-8")
+                        Path(os.environ["TS_NET_TMP"], "udp-handler-done").touch()
+                server2._V2_PACKET_DISPATCHER._handler = traced_packet_handler
                 def capture_udp_send(command, target_ip):
                     with open(os.path.join(os.environ["TS_NET_TMP"], "udp-targets.txt"), "a", encoding="utf-8") as stream:
                         stream.write(str(target_ip) + chr(10))
@@ -251,9 +278,18 @@ class Server2UdpRouteControlTests(unittest.TestCase):
                         "body": "udp route observation",
                     }
                     wire = server2.encode_packet(packet, server2.RESCUE_SECRET)
+                    self.assertEqual("chat.message",
+                                     server2.decode_packet(wire, server2.RESCUE_SECRET)["type"])
                     sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                     sender.bind((local_ip, 0))
                     sender.sendto(wire, (local_ip, udp_port))
+                    packet_done = Path(tmp) / "udp-handler-done"
+                    self.assertTrue(
+                        self._wait(lambda: packet_done.exists()
+                                   or Path(tmp, "udp-decode-error").exists()),
+                        "UDP datagram did not reach decoder/dispatcher; child log: " +
+                        log_path.read_text(encoding="utf-8", errors="replace")[-8000:],
+                    )
 
                     def status_has_route():
                         try:
@@ -274,8 +310,17 @@ class Server2UdpRouteControlTests(unittest.TestCase):
                             return status.get("android-route-probe", {}).get("ip") == local_ip
                         except Exception:
                             return False
-                    self.assertTrue(self._wait(status_has_route),
-                                    "real UDP ingress did not publish its observed source IP")
+                    self.assertTrue(
+                        self._wait(status_has_route),
+                        "real UDP ingress did not publish its observed source IP; "
+                        + "state=" + (Path(tmp, "udp-state.json").read_text(encoding="utf-8")
+                                      if Path(tmp, "udp-state.json").exists() else "<no handler state>")
+                        + "; decode_error=" + (Path(tmp, "udp-decode-error").read_text(encoding="utf-8")
+                                               if Path(tmp, "udp-decode-error").exists() else "<none>")
+                        + "; handler_error=" + (Path(tmp, "udp-handler-error").read_text(encoding="utf-8")
+                                                if Path(tmp, "udp-handler-error").exists() else "<none>")
+                        + "; child_log=" + log_path.read_text(encoding="utf-8", errors="replace")[-5000:],
+                    )
 
                     self._post_force_report(http_port)
                     targets_path = Path(tmp) / "udp-targets.txt"
