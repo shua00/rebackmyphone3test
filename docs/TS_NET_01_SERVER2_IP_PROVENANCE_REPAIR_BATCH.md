@@ -48,3 +48,10 @@ The report ordering comparator now uses only the device report timestamp. Generi
 ## Timestamp validity boundary
 
 The live-state comparator now accepts only millisecond device timestamps that pass the same basic validity envelope as save_report: at least 1e12 and no more than 24 hours ahead of server received_at. Seconds-scale or far-future timestamps are not ordering keys. This avoids a malformed timestamp pinning the in-memory snapshot ahead of subsequent valid reports.
+
+
+## Dynamic verification: real control endpoint consumes UDP route freshness
+
+A new subprocess test starts the real Server2 HTTP listener, seeds a known UDP observation into the isolated in-memory device state, calls POST /api/control with force_report/all, and captures the actual send_udp_broadcast destinations. A fresh observation remains eligible; an 11-minute-old observation marked offline is still selected by the pinned Baseline but excluded by Candidate, while subnet broadcast fallback remains.
+
+This test validates the real HTTP control handler and send-target selection, but it does not claim that a real UDP packet refreshed the observation timestamp; the ingress timestamp assignment is separately covered by source inspection and the listener code path.
