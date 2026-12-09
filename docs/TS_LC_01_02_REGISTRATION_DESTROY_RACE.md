@@ -75,3 +75,18 @@ Robolectric 结果是 Android framework 模拟集成证据，不等同于真机�
 另外，当前 Candidate 的注册旧句柄清理和成对注册失败回滚路径，在 unregister 抛异常时仍会清空字段；这与 Run #217 的“只清除已确认注销的句柄”语义不同。当前测试树也未包含 Run #217 的 `TrackingServiceNetworkCallbackLifecycleTest` 与 `TrackingServiceNetworkCallbackRegistrationRollbackTest`。
 
 这是一项**测试 Candidate 的静态差分结果**，不是生产分支缺陷结论。下一批应先复用当前 `NetworkCallbackRegistrar` seam 建立可观察系统侧 callback 集合的对照测试，再按最小差异恢复历史治理机制；不得整体 cherry-pick 历史提交，也不得改变生产 Baseline。
+
+
+## Candidate 实施批次状态（2026-12-09）
+
+在上述只读差分之后，已在测试分支提交 Candidate 实施：
+
+- 运行时代码提交：`928bb5ad383c873b1d42e7277808e15feef1c639`；源码 Blob `c079079de65019ff2a448cefeb91e1ab55b5bd71`。
+- 恢复进程级清理 owner、有界退避、静态 WeakReference Callback、失败句柄移交和新注册前 fail-closed 清理。
+- 当前 Candidate 注册回滚和 onDestroy 路径均复用 `NetworkCallbackRegistrar`，测试断言观察 registrar 的系统侧 callback 集合。
+- 新增回滚失败后重试、新 Service 清理进程级遗留 callback 的并发/生命周期测试；新增 `TrackingServiceTaskRemovedTest` 验证 Alarm/Job 应用侧调度请求与防抖。
+- 静态 Python 契约测试已改为定位新的静态 Callback 类，避免依赖旧匿名类布局。
+
+CI：Run #361（ID `48299989640`）最后核查时 Python、Windows Socket、三节点仿真（Windows/Linux）和 Rescue2 仿真（Windows/Linux）均通过；Android build 仍在运行。Candidate 尚未标记 VERIFIED，需等待 Android 单元测试、Debug APK 和 slim Release 构建的最终结果。
+
+生产仓库/生产分支未修改。
