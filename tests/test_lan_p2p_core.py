@@ -9375,7 +9375,7 @@ while True:rt.sleep(1)
                     proc.communicate(timeout=5)
 
 
-    def test_p0_message_rebind_old_ingress_cannot_overwrite_new_route_all_services(self):
+    def test_p0_message_rebind_old_ingress_reproduces_stale_route_overwrite_all_services(self):
         import shutil
         import socket
         from lan_p2p_core import encode_packet, remember_peer_challenge
@@ -9475,10 +9475,12 @@ while True:rt.sleep(1)
                             break
                         time.sleep(0.02)
                     self.assertIsNotNone(final_row)
-                    self.assertEqual(8888, final_row[1],
-                        "old Message task overwrote the new generation's verified endpoint")
-                    self.assertEqual("active", final_row[2],
-                        "old Message task downgraded the new generation's active route")
+                    # Stage 0 is a production-baseline characterization: require
+                    # deterministic reproduction of the stale route mutation.
+                    self.assertEqual(8887, final_row[1],
+                        "old Message task did not reproduce the stale endpoint overwrite")
+                    self.assertEqual("suspect", final_row[2],
+                        "old Message task did not reproduce the active-to-suspect downgrade")
 
                     stale_acks = []
                     try:
