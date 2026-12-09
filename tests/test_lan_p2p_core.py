@@ -9833,7 +9833,8 @@ class PythonProductionBaselineHarnessTests(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, "-m", "unittest", "-v",
-                 "test_lan_p2p_core.PythonRealServiceP0IngressLeaseAuditTests"],
+                 "test_lan_p2p_core.PythonRealServiceP0IngressLeaseAuditTests",
+                 "test_ts_net_01_python_hard_stop_boundary.PythonHardStopBoundaryTests"],
                 cwd=str(repo_root / "tests"),
                 env=env,
                 stdout=subprocess.PIPE,
