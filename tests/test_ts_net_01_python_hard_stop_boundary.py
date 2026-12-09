@@ -94,6 +94,7 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                         return result
                 chat.HTTPServer = MarkedHTTPServer
                 if hasattr(chat, "_run_service"):
+                    Path("coordinated-shutdown").touch()
                     chat._run_service()
                 else:
                     # Pinned pre-coordinator baseline: mirror its real __main__
@@ -134,6 +135,7 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                         return result
                 rescue2.ThreadingHTTPServer = MarkedHTTPServer
                 if hasattr(rescue2, "_run_service"):
+                    Path("coordinated-shutdown").touch()
                     rescue2._run_service()
                 else:
                     # Pinned pre-coordinator baseline starts independent HTTP
@@ -178,18 +180,28 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                                 + log_path.read_text(encoding="utf-8", errors="replace"),
                             )
 
+                            coordinated = Path(tmp, "coordinated-shutdown").exists()
                             proc.send_signal(signal.SIGTERM)
-                            time.sleep(0.4)
-                            self.assertIsNone(
-                                proc.poll(),
-                                service + " unexpectedly exited while its HTTP handler was permanently held",
-                            )
-
-                            kill_started = time.monotonic()
-                            proc.kill()
-                            proc.wait(timeout=2.0)
-                            kill_elapsed = time.monotonic() - kill_started
-                            self.assertLess(kill_elapsed, 2.0)
+                            if coordinated:
+                                # Current lifecycle coordinator requests graceful
+                                # shutdown, but cannot kill a permanently held thread.
+                                time.sleep(0.4)
+                                self.assertIsNone(
+                                    proc.poll(),
+                                    service + " unexpectedly exited while its HTTP handler was permanently held",
+                                )
+                                kill_started = time.monotonic()
+                                proc.kill()
+                                proc.wait(timeout=2.0)
+                                kill_elapsed = time.monotonic() - kill_started
+                                self.assertLess(kill_elapsed, 2.0)
+                            else:
+                                # The pinned pre-coordinator baseline has no
+                                # SIGTERM handler: the OS default terminates it.
+                                proc.wait(timeout=2.0)
+                                self.assertIsNotNone(
+                                    proc.poll(), service + " baseline did not terminate on default SIGTERM"
+                                )
                             self.assertTrue(
                                 self._wait(lambda: self._can_bind(tcp, socket.SOCK_STREAM)),
                                 service + " TCP listener remained bound after external hard kill",
