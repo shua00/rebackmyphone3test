@@ -8706,7 +8706,7 @@ class WrappedSocket:
             self.fail_once = False
             raise OSError("injected first recvfrom failure")
         data, addr = self.real.recvfrom(size)
-        if mode in ("generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and data == b"TRIGGER_FAIL":
+        if mode in ("generation", "challenge-generation", "fragment-generation", "fragment-claim-generation", "message-rebind-route-generation") and data == b"TRIGGER_FAIL":
             # These cases model a dead/invalid descriptor and must force a new
             # Listener generation; transient errno-less receive errors are
             # separately covered by the backoff/send-availability probes.
@@ -8741,7 +8741,7 @@ m.socket = type("SocketNamespace", (), {
 })
 
 def controlled_sleep(seconds):
-    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and not os.path.exists(marker):
+    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation", "message-rebind-route-generation") and not os.path.exists(marker):
         with open(marker, "w") as f:
             json.dump({"published": m.UDP_LISTENER_SOCKET is created[0],
                        "published_index": next((i for i, item in enumerate(created)
@@ -8759,7 +8759,7 @@ def controlled_sleep(seconds):
             raise RuntimeError("backoff barrier was not released")
         return
     rt.sleep(min(float(seconds), 0.01))
-if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation"):
+if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation", "message-rebind-route-generation"):
     m.time = type("TimeNamespace", (), {
         "sleep": staticmethod(controlled_sleep), "time": staticmethod(rt.time),
         "strftime": staticmethod(rt.strftime), "localtime": staticmethod(rt.localtime)})
@@ -8768,11 +8768,12 @@ if mode in ("send", "generation", "challenge-generation", "fragment-generation",
         shutdown_event = getattr(m, "_PROCESS_SHUTDOWN_EVENT", None)
         if shutdown_event is not None:
             shutdown_event.wait = controlled_sleep
-if mode in ("race", "generation"):
+if mode in ("race", "generation", "message-rebind-route-generation"):
     original_claim = m._claim_chat_message
     def blocked_claim(*a, **k):
         value = original_claim(*a, **k)
-        target_message = "race-message" if mode == "race" else "generation-a"
+        target_message = ("race-message" if mode in ("race", "message-rebind-route-generation")
+                          else "generation-a")
         if len(a) > 1 and a[1] == target_message:
             with open(marker + ".claim", "w") as f: f.write("persisted")
             deadline = rt.time() + 15
@@ -8900,7 +8901,7 @@ if getattr(m, "UDP_LISTENER_SOCKET", None) is None:
 with open(rebound + ".initial", "w") as f: f.write("bound")
 
 while True:
-    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation") and os.path.exists(marker) and len(created) >= 2:
+    if mode in ("send", "generation", "challenge-generation", "fragment-generation", "fragment-claim-generation", "message-rebind-route-generation") and os.path.exists(marker) and len(created) >= 2:
         if m.UDP_LISTENER_SOCKET is created[-1] and created[0].closed and not os.path.exists(rebound):
             with open(rebound, "w") as f:
                 json.dump({"old_closed": created[0].closed,
@@ -9369,6 +9370,152 @@ while True:rt.sleep(1)
                         a.close()
                     if b:
                         b.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.communicate(timeout=5)
+
+
+    def test_p0_message_rebind_old_ingress_cannot_overwrite_new_route_all_services(self):
+        import shutil
+        import socket
+        from lan_p2p_core import encode_packet, remember_peer_challenge
+
+        repo_root = Path(os.environ.get("TS_NET_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
+        child_code = self._listener_child_code()
+        for filename, kind, db_name, port_name, scope in self.SERVICE_CASES:
+            with self.subTest(service=kind), tempfile.TemporaryDirectory() as td:
+                service = os.path.join(td, filename)
+                shutil.copyfile(repo_root / filename, service)
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+                db = os.path.join(td, "service.sqlite3")
+                marker = os.path.join(td, "backoff")
+                release = os.path.join(td, "release")
+                trigger = os.path.join(td, "trigger")
+                rebound = os.path.join(td, "rebound")
+                request = os.path.join(td, "request")
+                result = os.path.join(td, "result")
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child_code, service, kind, str(port), db,
+                     "message-rebind-route-generation", marker, release, trigger,
+                     rebound, request, result],
+                    cwd=td, env=self._env(repo_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                old_peer = new_peer = trigger_sock = None
+                try:
+                    self._wait_file(rebound + ".initial", proc)
+                    old_peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    old_peer.bind(("127.0.0.1", 8887))
+                    old_peer.settimeout(0.25)
+                    new_peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    new_peer.bind(("127.0.0.1", 8888))
+                    new_peer.settimeout(0.25)
+                    trigger_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    old_message = encode_packet({
+                        "type": "chat.message", "sender_peer_id": "rebind-peer",
+                        "sender_peer_type": "python", "service_id": "rebind-peer",
+                        "target_peer_id": "local-" + kind, "message_id": "race-message",
+                        "created_at_ms": 123456789, "display_name": "audit",
+                        "body": "old Listener generation message",
+                    }, "p0-audit-secret")
+                    old_peer.sendto(old_message, ("127.0.0.1", port))
+                    self._wait_file(marker + ".claim", proc)
+
+                    trigger_sock.sendto(b"TRIGGER_FAIL", ("127.0.0.1", port))
+                    self._wait_file(marker, proc)
+                    open(release, "w").close()
+                    self._wait_file(rebound, proc, timeout=20)
+
+                    hello = encode_packet({
+                        "type": "peer.hello", "sender_peer_id": "rebind-peer",
+                        "sender_peer_type": "python", "service_id": "rebind-peer",
+                        "nonce": "rebind-new-generation-nonce", "listen_port": 8888,
+                        "challenge_only": True,
+                    }, "p0-audit-secret")
+                    new_peer.sendto(hello, ("127.0.0.1", port))
+                    deadline = time.time() + 8
+                    suspect_row = None
+                    while time.time() < deadline:
+                        suspect_row = self._peer_row(db, scope, "rebind-peer")
+                        if suspect_row and suspect_row[1] == 8888:
+                            break
+                        time.sleep(0.02)
+                    self.assertIsNotNone(suspect_row,
+                        "new Listener did not observe HELLO from endpoint B")
+                    self.assertEqual(8888, suspect_row[1])
+
+                    verified_nonce = "rebind-verified-" + kind
+                    self.assertTrue(remember_peer_challenge(
+                        db, scope, verified_nonce, "rebind-peer",
+                        "127.0.0.1", 8888, ttl_seconds=10))
+                    ack = encode_packet({
+                        "type": "peer.ack", "sender_peer_id": "rebind-peer",
+                        "sender_peer_type": "python", "service_id": "rebind-peer",
+                        "reply_nonce": verified_nonce, "listen_port": 8888,
+                    }, "p0-audit-secret")
+                    new_peer.sendto(ack, ("127.0.0.1", port))
+                    deadline = time.time() + 8
+                    active_row = None
+                    while time.time() < deadline:
+                        active_row = self._peer_row(db, scope, "rebind-peer")
+                        if active_row and active_row[1] == 8888 and active_row[2] == "active":
+                            break
+                        time.sleep(0.02)
+                    self.assertIsNotNone(active_row)
+                    self.assertEqual((8888, "active"), (active_row[1], active_row[2]))
+
+                    open(release + ".claim", "w").close()
+                    deadline = time.time() + 8
+                    final_row = None
+                    while time.time() < deadline:
+                        final_row = self._peer_row(db, scope, "rebind-peer")
+                        if final_row and final_row[1] != 8888:
+                            break
+                        time.sleep(0.02)
+                    self.assertIsNotNone(final_row)
+                    self.assertEqual(8888, final_row[1],
+                        "old Message task overwrote the new generation's verified endpoint")
+                    self.assertEqual("active", final_row[2],
+                        "old Message task downgraded the new generation's active route")
+
+                    stale_acks = []
+                    try:
+                        while True:
+                            stale_acks.append(old_peer.recvfrom(2048)[0])
+                    except socket.timeout:
+                        pass
+                    self.assertEqual([], stale_acks,
+                        "old Message task delivered a stale ACK to retired endpoint A")
+                    with open(result + ".closed-send", encoding="utf-8") as stream:
+                        self.assertGreaterEqual(int(stream.read() or "0"), 1,
+                            "old Message task did not attempt ACK on retired Listener Socket")
+
+                    fresh = encode_packet({
+                        "type": "chat.message", "sender_peer_id": "fresh-peer-" + kind,
+                        "sender_peer_type": "python", "service_id": "fresh-peer-" + kind,
+                        "target_peer_id": "local-" + kind,
+                        "message_id": "fresh-generation-message",
+                        "created_at_ms": 123456790, "display_name": "audit",
+                        "body": "new Listener generation message",
+                    }, "p0-audit-secret")
+                    new_peer.sendto(fresh, ("127.0.0.1", port))
+                    received_ack = False
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not received_ack:
+                        try:
+                            packet = __import__("lan_p2p_core").decode_packet(
+                                new_peer.recvfrom(2048)[0], "p0-audit-secret")
+                            received_ack = packet.get("type") == "chat.ack"
+                        except socket.timeout:
+                            break
+                    self.assertTrue(received_ack,
+                        "new Listener generation failed to ACK a fresh ordinary Message")
+                finally:
+                    for sock in (old_peer, new_peer, trigger_sock):
+                        if sock:
+                            sock.close()
                     if proc.poll() is None:
                         proc.terminate()
                     proc.communicate(timeout=5)
