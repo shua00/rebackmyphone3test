@@ -127,20 +127,23 @@
 | R-REG-1 启动注册与 selfHeal 双注册 | Candidate 已修复并通过隔离对照 | Run #337 Baseline 复现；Run #338 Candidate 通过 |
 | R-REG-2 注册 IPC 与 onDestroy 交错 | Candidate 已修复并通过隔离对照 | Run #348 Baseline 复现；Run #349 Candidate 通过 |
 | R-REG-3 两项 callback 注销异常隔离 | Candidate 已修复并通过 | Run #350 Baseline、Run #351 修复前 Candidate 复现；Run #353 Candidate 总状态通过 |
-| R-REG-4 TaskRemoved 生命周期 | `OBSERVATION_PENDING` | 不是已确认缺陷；需要真机观察系统实际销毁、回调状态和重建行为 |
+| R-REG-4 TaskRemoved 生命周期 | `FIELD_OBSERVATION_STOPPED / PARTIAL_EVIDENCE` | Note8 两次观察：进程/前台 Service/两个 callback 登记项持续存在；ZTE 观察为厂商 Force Stop。onDestroy、callback 主动注销、Alarm/Job 因果及后台消息接收仍未证实。详见真机观察文档。 |
 
-### R-REG-4 文档化交付
+### R-REG-4 真机观察与收敛
 
-- 新增 [TS_LC_01_04_TASK_REMOVED_OBSERVATION.md](TS_LC_01_04_TASK_REMOVED_OBSERVATION.md)。
-- 文档提交：`a1d1ede77c9647b8f4692a0a16405b62fe9cd08e`，分支 `test/android-r-reg-04-task-removed-observation`。
-- 已回读核验文件 Blob：`7242c71af16f31a2f767d5dad4fce89a77f67370`。
-- 内容包含生产/Candidate 源码事实、Robolectric 与真机证据边界、最近任务划除步骤、logcat/dumpsys 采集命令、记录表和判定规则。
-- 本次提交为 docs-only；查询该提交的 push workflow runs 未返回运行记录，因此不宣称 CI 通过。
-- 当前没有真机执行证据，R-REG-4 不关闭。
+- 观察协议文档已建立；本轮已补录 2026-12-09 两次 Note8 观察及一次 ZTE 厂商行为观察。
+- Note8 两次观察均显示：最近任务划除后，原 PID、前台 TrackingService 和两个 NetworkCallback 系统登记项在后续观察窗口内仍存在。
+- Note8 第 1 次 Logcat 明确记录 `TASK_REMOVED`；两次观察均未取得足以判定完整销毁路径的连续日志。
+- Note8 第 2 次观察中 JobScheduler 有两次实际执行记录；AlarmManager 触发/取消/重排因果链不完整。
+- 用户补充：最近任务卡片划除后消失，点击桌面图标后重新出现。划除期间后台对讲消息未测试；当前中兴与 Note8 前台互发也失败，故该项受 P2P 故障阻塞。
+- ZTE 第 1 次观察属于厂商 `bgc_recent` Force Stop + Binder death + signal 9 路径，不计作 Note8 同类重复。
+- 用户决定不再做 Note8 第三次重复；本轮现场观察停止，状态为 `FIELD_OBSERVATION_STOPPED / PARTIAL_EVIDENCE`，不宣称 R-REG-4 通过或关闭。
+- 观察细节、时间戳、证据边界和后续方向见 [R-REG-4 真机观察记录](TS_LC_01_04_TASK_REMOVED_OBSERVATION.md)。
 
-### 下一步
+### 下一步：回到 Candidate 自动化治理
 
-1. 在至少一台实际 Android 设备上按 R-REG-4 文档执行，保存 APK 身份、完整 logcat 和 dumpsys 原始输出。
-2. 如观察到可重复的旧 callback 残留、重复注册或资源泄漏，再建立独立缺陷复现；不得预设缺陷。
-3. 随后在同一隔离 Candidate 收敛验证 Run #217 历史注销治理回归线，并进行 R-REG-1～R-REG-3 与完整 Android 测试回归。
-4. Stage 0 / Framework Design Freeze 完成并经用户明确授权前，不向生产分支移植运行时代码。
+1. 先审查 Candidate 当前测试树与 Run #217 历史注销治理资产，形成最小回移/复用方案；不得直接复制旧分支代码或改变生产基线。
+2. 在 Candidate 中验证 `onTaskRemoved()` 应用侧路径、`onDestroy()` 注销路径、进程死亡/Binder death 的不同语义；测试必须观察注册器中的真实资源集合，不只检查 Service 字段。
+3. 对 callback 注销成功、单项异常隔离、句柄保留/重试等路径做 Baseline/Candidate 对照，并保留 R-REG-1～R-REG-3 回归。
+4. 对 Alarm/Job 只验证应用侧 schedule 请求、参数和取消策略；系统真实触发仍不由 Robolectric 代替。
+5. 先在测试仓库完成代码审查、测试和 CI；Stage 0 / Framework Design Freeze 完成并经用户明确授权前，不向生产分支移植运行时代码。
