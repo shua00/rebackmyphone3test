@@ -11185,8 +11185,7 @@ public class TrackingService extends Service implements LocationListener {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             NetworkCallbackRegistrar registrar = networkCallbackRegistrar;
-            if (cm != null && networkCallback != null
-                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 try {
                     registrar.unregister(cm, networkCallback);
                     networkCallback = null;
@@ -11195,8 +11194,7 @@ public class TrackingService extends Service implements LocationListener {
                             + unregisterDefaultFailure.getMessage());
                 }
             }
-            if (cm != null && wifiLanNetworkCallback != null
-                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 try {
                     registrar.unregister(cm, wifiLanNetworkCallback);
                     wifiLanNetworkCallback = null;
