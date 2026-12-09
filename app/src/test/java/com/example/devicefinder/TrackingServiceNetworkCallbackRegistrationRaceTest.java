@@ -46,6 +46,8 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
         final java.util.concurrent.atomic.AtomicInteger unregisterAttempts =
                 new java.util.concurrent.atomic.AtomicInteger();
         volatile int failUnregisterAt;
+        volatile boolean failWifiRegistration;
+        volatile boolean failDefaultRegistration;
 
         RecordingRegistrar() {
             this(2);
@@ -76,6 +78,9 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                 firstDefaultEntered.countDown();
                 awaitRelease();
             }
+            if (failDefaultRegistration) {
+                throw new IllegalStateException("injected default registration failure");
+            }
             synchronized (registered) {
                 registered.add(callback);
             }
@@ -85,6 +90,9 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                 android.net.NetworkRequest request,
                 ConnectivityManager.NetworkCallback callback) {
             wifiAttempts.incrementAndGet();
+            if (failWifiRegistration) {
+                throw new IllegalStateException("injected Wi-Fi registration failure");
+            }
             synchronized (registered) {
                 registered.add(callback);
             }
@@ -158,6 +166,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
     @After
     public void resetInjectedRegistrar() {
         StartupInjectedService.registrar = null;
+        TrackingService.NetworkCallbackCleanupOwner.resetForTest();
     }
 
     @Test
@@ -306,21 +315,163 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
                     2, registrar.unregisterAttempts.get());
             assertEquals("only the callback whose unregister failed may remain registered",
                     1, registrar.registeredCount());
-            if (failDefault) {
-                assertNotNull("failed default callback handle must be retained",
-                        field(service, "networkCallback"));
-                assertNull("successful Wi-Fi callback unregister must clear its handle",
-                        field(service, "wifiLanNetworkCallback"));
-            } else {
-                assertNull("successful default callback unregister must clear its handle",
-                        field(service, "networkCallback"));
-                assertNotNull("failed Wi-Fi callback handle must be retained",
-                        field(service, "wifiLanNetworkCallback"));
-            }
+            assertNull("destroyed Service must not retain the default callback handle",
+                    field(service, "networkCallback"));
+            assertNull("destroyed Service must not retain the Wi-Fi callback handle",
+                    field(service, "wifiLanNetworkCallback"));
+            assertEquals("uncertain callback handle must transfer to the process cleanup owner",
+                    1, TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
+
+            registrar.failUnregisterAt = 0;
+            assertTrue("a later process-owner retry must clean the retained callback",
+                    TrackingService.NetworkCallbackCleanupOwner.retryPendingNow());
+            assertEquals("successful retry must empty the registrar's system-side set",
+                    0, registrar.registeredCount());
         } finally {
             if (controller != null) controller.destroy();
             registrar.clear();
         }
+    }
+
+
+    private static void invokeRegister(TrackingService service) throws Exception {
+        java.lang.reflect.Method method =
+                TrackingService.class.getDeclaredMethod("registerNetworkCallback");
+        method.setAccessible(true);
+        method.invoke(service);
+    }
+
+    private static void invokeCleanup(TrackingService service, ConnectivityManager manager,
+            TrackingService.NetworkCallbackRegistrar registrar) throws Exception {
+        java.lang.reflect.Method method = TrackingService.class.getDeclaredMethod(
+                "cleanupNetworkCallbacks", ConnectivityManager.class,
+                TrackingService.NetworkCallbackRegistrar.class);
+        method.setAccessible(true);
+        method.invoke(service, manager, registrar);
+    }
+
+    @Test
+    public void failedPairRollbackRetainsHandleAndBlocksDuplicateUntilRetrySucceeds()
+            throws Exception {
+        RecordingRegistrar registrar = new RecordingRegistrar(1);
+        StartupInjectedService.registrar = registrar;
+        ServiceController<StartupInjectedService> controller =
+                Robolectric.buildService(StartupInjectedService.class).create();
+        try {
+            StartupInjectedService service = controller.get();
+            assertTrue("startup must complete the initial callback pair",
+                    registrar.registrationFinished.await(5, TimeUnit.SECONDS));
+            ConnectivityManager manager =
+                    (ConnectivityManager) service.getSystemService(
+                            android.content.Context.CONNECTIVITY_SERVICE);
+            invokeCleanup(service, manager, registrar);
+            assertEquals(0, registrar.registeredCount());
+
+            registrar.failWifiRegistration = true;
+            registrar.failUnregisterAt = registrar.unregisterAttempts.get() + 1;
+            invokeRegister(service);
+
+            ConnectivityManager.NetworkCallback retained =
+                    (ConnectivityManager.NetworkCallback) field(service, "networkCallback");
+            assertNotNull("failed rollback must retain the uncertain default callback handle",
+                    retained);
+            assertNull("successfully rolled-back Wi-Fi handle must be cleared",
+                    field(service, "wifiLanNetworkCallback"));
+            assertEquals("failed rollback must leave one callback in the registrar model",
+                    1, registrar.registeredCount());
+            assertFalse("partial pair must not be published as registered",
+                    (Boolean) field(service, "networkCallbacksRegistered"));
+
+            registrar.failWifiRegistration = false;
+            registrar.failUnregisterAt = 0;
+            invokeRegister(service);
+
+            assertNotNull(field(service, "networkCallback"));
+            assertNotNull(field(service, "wifiLanNetworkCallback"));
+            assertEquals("retry must clean stale handle before creating a fresh pair",
+                    2, registrar.registeredCount());
+            assertEquals("default callback must be registered exactly twice total",
+                    2, registrar.defaultAttempts.get());
+            assertEquals("Wi-Fi callback must be attempted twice total",
+                    2, registrar.wifiAttempts.get());
+            assertTrue("complete pair state must be published only after both registrations",
+                    (Boolean) field(service, "networkCallbacksRegistered"));
+            assertFalse("the stale callback must not remain in the system-side set",
+                    registrar.registered.contains(retained));
+        } finally {
+            controller.destroy();
+            registrar.clear();
+        }
+    }
+
+    @Test
+    public void newServiceMustCleanProcessOwnedCallbackBeforeRegisteringFreshPair()
+            throws Exception {
+        RecordingRegistrar oldRegistrar = new RecordingRegistrar(1);
+        StartupInjectedService.registrar = oldRegistrar;
+        ServiceController<StartupInjectedService> firstController =
+                Robolectric.buildService(StartupInjectedService.class).create();
+        try {
+            StartupInjectedService first = firstController.get();
+            assertTrue(oldRegistrar.registrationFinished.await(5, TimeUnit.SECONDS));
+            oldRegistrar.failUnregisterAt = oldRegistrar.unregisterAttempts.get() + 1;
+            firstController.destroy();
+
+            assertEquals(1, oldRegistrar.registeredCount());
+            assertEquals(1, TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
+            assertNull(field(first, "networkCallback"));
+            assertNull(field(first, "wifiLanNetworkCallback"));
+
+            oldRegistrar.failUnregisterAt = 0;
+            RecordingRegistrar newRegistrar = new RecordingRegistrar(1);
+            StartupInjectedService.registrar = newRegistrar;
+            ServiceController<StartupInjectedService> secondController =
+                    Robolectric.buildService(StartupInjectedService.class).create();
+            try {
+                StartupInjectedService second = secondController.get();
+                assertTrue("new Service must register after draining old process-owned callback",
+                        newRegistrar.registrationFinished.await(5, TimeUnit.SECONDS));
+                assertEquals("old callback must be removed by its original registrar",
+                        0, oldRegistrar.registeredCount());
+                assertEquals("new Service must own exactly one fresh callback pair",
+                        2, newRegistrar.registeredCount());
+                assertEquals(0,
+                        TrackingService.NetworkCallbackCleanupOwner.pendingCountForTest());
+                assertNotNull(field(second, "networkCallback"));
+                assertNotNull(field(second, "wifiLanNetworkCallback"));
+            } finally {
+                secondController.destroy();
+                newRegistrar.clear();
+            }
+        } finally {
+            if (firstController != null) firstController.destroy();
+            oldRegistrar.clear();
+        }
+    }
+
+    @Test
+    public void processOwnedCallbacksAreStaticWeakAndUseBoundedMainLooperRetries()
+            throws Exception {
+        Class<?> defaultCallback = Class.forName(
+                "com.example.devicefinder.TrackingService$DefaultNetworkCallback");
+        Class<?> wifiCallback = Class.forName(
+                "com.example.devicefinder.TrackingService$WifiLanNetworkCallback");
+        assertTrue(java.lang.reflect.Modifier.isStatic(defaultCallback.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isStatic(wifiCallback.getModifiers()));
+        assertEquals(java.lang.ref.WeakReference.class,
+                defaultCallback.getDeclaredField("serviceRef").getType());
+        assertEquals(java.lang.ref.WeakReference.class,
+                wifiCallback.getDeclaredField("serviceRef").getType());
+
+        Class<?> owner = TrackingService.NetworkCallbackCleanupOwner.class;
+        assertTrue(java.lang.reflect.Modifier.isStatic(owner.getModifiers()));
+        assertEquals(android.os.Handler.class, owner.getDeclaredField("HANDLER").getType());
+        java.lang.reflect.Field delaysField = owner.getDeclaredField("RETRY_DELAYS_MS");
+        delaysField.setAccessible(true);
+        long[] delays = (long[]) delaysField.get(null);
+        assertEquals(5, delays.length);
+        assertEquals(1000L, delays[0]);
+        assertEquals(600000L, delays[4]);
     }
 
 }
