@@ -55,3 +55,8 @@ The live-state comparator now accepts only millisecond device timestamps that pa
 A new subprocess test starts the real Server2 HTTP listener, seeds a known UDP observation into the isolated in-memory device state, calls POST /api/control with force_report/all, and captures the actual send_udp_broadcast destinations. A fresh observation remains eligible; an 11-minute-old observation marked offline is still selected by the pinned Baseline but excluded by Candidate, while subnet broadcast fallback remains.
 
 This test validates the real HTTP control handler and send-target selection, but it does not claim that a real UDP packet refreshed the observation timestamp; the ingress timestamp assignment is separately covered by source inspection and the listener code path.
+
+
+## Dynamic verification: real UDP listener ingress timestamp
+
+The control-route suite now also sends a valid authenticated chat.message packet through a real UDP socket into the real Server2 UDP listener. It verifies the source IP becomes visible through GET /api/cmd_status and is selected by POST /api/control while fresh. A test-only barrier then ages the observation to 11 minutes and marks it offline; Baseline continues selecting it, while Candidate excludes it and keeps broadcast fallback. This closes the earlier seeded-state-only limitation for UDP ingress freshness.
