@@ -407,22 +407,28 @@ class LanP2PCoreTests(unittest.TestCase):
         java = source.read_text(encoding="utf-8")
         method = extract_java_method(java, "private void registerNetworkCallback()")
         self.assertIn("if (networkCallback != null && wifiLanNetworkCallback != null) return;", method)
-        self.assertIn("cm.unregisterNetworkCallback(networkCallback)", method)
-        self.assertIn("cm.unregisterNetworkCallback(wifiLanNetworkCallback)", method)
+        self.assertIn("registrar.unregister(cm, networkCallback)", method)
+        self.assertIn("registrar.unregister(cm, wifiLanNetworkCallback)", method)
         self.assertIn("networkCallback = null;", method)
         self.assertIn("wifiLanNetworkCallback = null;", method)
         self.assertIn("if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;", method)
         self.assertIn("Build.VERSION.SDK_INT >= Build.VERSION_CODES.N", method)
-        self.assertIn("cm.registerNetworkCallback(defaultNetworkRequest, networkCallback)", method)
-        # API 21-23 use registerNetworkCallback and must also unregister both
-        # observers on service teardown; gating cleanup at API 24 leaks callbacks.
+        self.assertIn("registrar.registerDefault(cm, networkCallback, defaultNetworkRequest)", method)
+        # API 21-23 use the injected registrar's legacy fallback; production delegates
+        # to ConnectivityManager, and teardown still attempts both observers on API 21+.
         self.assertIn("if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)", java)
         self.assertIn("if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)", java)
-        self.assertIn("cm.registerDefaultNetworkCallback(networkCallback)", method)
+        self.assertIn("registrar.registerDefault(cm, networkCallback, null)", method)
         self.assertIn("NET_CAPABILITY_INTERNET", method)
-        self.assertIn("cm.registerNetworkCallback(defaultNetworkRequest, networkCallback)", method)
-        self.assertLess(method.index("cm.registerDefaultNetworkCallback(networkCallback)"),
-                        method.index("cm.registerNetworkCallback(wifiRequest, wifiLanNetworkCallback)"))
+        self.assertIn("registrar.registerDefault(cm, networkCallback, defaultNetworkRequest)", method)
+        self.assertLess(method.index("registrar.registerDefault"),
+                        method.index("registrar.register(cm, wifiRequest, wifiLanNetworkCallback)"))
+        adapter_start = java.index("private static final NetworkCallbackRegistrar SYSTEM_NETWORK_CALLBACK_REGISTRAR")
+        adapter_end = java.index("private volatile NetworkCallbackRegistrar networkCallbackRegistrar", adapter_start)
+        adapter = java[adapter_start:adapter_end]
+        self.assertIn("manager.registerDefaultNetworkCallback(callback)", adapter)
+        self.assertIn("manager.registerNetworkCallback(legacyFallbackRequest, callback)", adapter)
+        self.assertIn("manager.unregisterNetworkCallback(callback)", adapter)
 
     def test_chat_standalone_udp_listener_rebinds_and_proxy_mode_avoids_udp_conflict(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -2378,7 +2384,7 @@ class LanP2PCoreTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         default_start = source.index("networkCallback = new ConnectivityManager.NetworkCallback()")
-        default_end = source.index("cm.registerDefaultNetworkCallback(networkCallback)", default_start)
+        default_end = source.index("registrar.registerDefault(cm, networkCallback, null)", default_start)
         default_callback = source[default_start:default_end]
         self.assertEqual(default_callback.count('executeMaintenance("peer-route-refresh"'), 4)
         # Refresh calls belong inside queued Runnable lambdas, not on callback threads.
@@ -2387,7 +2393,7 @@ class LanP2PCoreTests(unittest.TestCase):
             default_callback)), 4)
 
         wifi_start = source.index("wifiLanNetworkCallback = new ConnectivityManager.NetworkCallback()")
-        wifi_end = source.index("cm.registerNetworkCallback(wifiRequest, wifiLanNetworkCallback)", wifi_start)
+        wifi_end = source.index("registrar.register(cm, wifiRequest, wifiLanNetworkCallback)", wifi_start)
         wifi_callback = source[wifi_start:wifi_end]
         self.assertEqual(wifi_callback.count('executeMaintenance("wifi-lan-refresh"'), 4)
         self.assertEqual(len(re.findall(
@@ -3568,9 +3574,13 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertIn("(networkCallback == null || wifiLanNetworkCallback == null)", method)
         self.assertIn("Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP", method)
         register = extract_java_method(source, "private void registerNetworkCallback()")
-        self.assertIn("Build.VERSION_CODES.N", register)
-        self.assertIn("registerNetworkCallback(defaultNetworkRequest, networkCallback)", register)
-        self.assertIn("registerNetworkCallback(wifiRequest, wifiLanNetworkCallback)", register)
+        self.assertIn("registrar.registerDefault(cm, networkCallback, defaultNetworkRequest)", register)
+        self.assertIn("registrar.register(cm, wifiRequest, wifiLanNetworkCallback)", register)
+        adapter_start = source.index("private static final NetworkCallbackRegistrar SYSTEM_NETWORK_CALLBACK_REGISTRAR")
+        adapter_end = source.index("private volatile NetworkCallbackRegistrar networkCallbackRegistrar", adapter_start)
+        adapter = source[adapter_start:adapter_end]
+        self.assertIn("Build.VERSION_CODES.N", adapter)
+        self.assertIn("manager.registerNetworkCallback(legacyFallbackRequest, callback)", adapter)
 
 
 
