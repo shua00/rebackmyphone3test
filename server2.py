@@ -932,10 +932,14 @@ def _fresh_udp_source_ip(info, now_ms=None):
 
 
 def _normalized_report_timestamp_ms(report):
+    """Return only the device's report timestamp, never a generic server receive time.
+
+    UDP chat ingress also updates received_at. Treating that value as a report
+    timestamp can reject a valid HTTP report when the device clock is slightly
+    behind the server clock.
+    """
     report = report if isinstance(report, dict) else {}
     value = report.get("timestamp")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        value = report.get("received_at")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         return None
     value = int(value)

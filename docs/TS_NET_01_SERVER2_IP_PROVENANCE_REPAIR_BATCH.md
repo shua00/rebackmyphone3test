@@ -38,3 +38,8 @@ A new real-service test starts an isolated Server2 subprocess and real TCP HTTP 
 - The pinned production Baseline is expected to reproduce the stale overwrite (192.168.1.10).
 - The Candidate is expected to retain the newer snapshot (192.168.1.20).
 - This test does not claim Armbian/systemd field validation and does not yet cover the UDP /api/control send path.
+
+
+## Ordering gate refinement
+
+The report ordering comparator now uses only the device report timestamp. Generic received_at is deliberately excluded from ordering because UDP chat ingress also updates that field; comparing an HTTP device timestamp to a more recent server receive time could reject a valid report under ordinary clock skew. If the current state has no report timestamp (for example, UDP-only state), the first HTTP report may publish. If a current report timestamp exists and the incoming report omits its device timestamp, the incoming report fails closed.

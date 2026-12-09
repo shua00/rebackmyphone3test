@@ -88,6 +88,27 @@ class Server2IpProvenanceTests(unittest.TestCase):
         self.assertTrue(server2._is_report_state_newer(rebooted, same_time_newer_uptime))
         self.assertFalse(server2._is_report_state_newer(same_time_newer_uptime, same_time_older_uptime))
 
+    @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
+    def test_http_report_is_not_compared_against_udp_only_server_receive_time(self):
+        now_ms = int(time.time() * 1000)
+        udp_only_state = {
+            "received_at": now_ms,
+            "udp_source_ip": "10.40.0.23",
+            "udp_source_received_at": now_ms,
+        }
+        report = {
+            "timestamp": now_ms - 5_000,
+            "received_at": now_ms + 1,
+            "uptime_ms": 500_000,
+        }
+        self.assertTrue(server2._is_report_state_newer(udp_only_state, report))
+
+    @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
+    def test_report_without_device_timestamp_cannot_replace_timestamped_state(self):
+        current = {"timestamp": 2_000_000, "uptime_ms": 200, "received_at": 2_100_000}
+        incoming_without_timestamp = {"received_at": 2_200_000, "uptime_ms": 300}
+        self.assertFalse(server2._is_report_state_newer(current, incoming_without_timestamp))
+
     @unittest.skipIf(BASELINE, "the pinned production baseline has no atomic report publisher")
     def test_stale_report_does_not_replace_current_state_and_http_source_stays_non_routable(self):
         current = {
