@@ -408,5 +408,5 @@ P0-5 的准确解释：它证明了“Socket 已 bind 并全局发布”与“Li
 - `proc.kill()` 是 CI 父进程模拟外部 supervisor，不是 systemd integration；没有验证 Armbian unit 的 `KillSignal`、`TimeoutStopSec`、`SendSIGKILL`、stop timeout 实际值、journald 或部署主机进程树。
 - 与此前 P0-1b stale endpoint overwrite + Listener rebind 组合测试（提交 `e67ff1bf42ba331b642103291cbe8b7565037416`，Run #300）合并看，当前隔离 Harness 已覆盖固定 Baseline 的主要 P0 ingress/rebind 复现，并覆盖 Candidate 的三服务 shutdown/hard-stop 故障边界。
 - 这只关闭 TS-NET-01 Python 三服务真实 Listener Harness 的本批隔离验证子项；不关闭 Stage 0 的 Android/TrackingService 完整调用图、Transfer/Peer Route/Retry/API-OEM 矩阵、全局事实/推断/未知清单等其余审计线。
-- 生产分支当前 HEAD（核验时间 2026-12-09）为 `f49c7e4367acc836439ae85d94f6bd7291798bc4`；生产运行时代码、生产测试、协议、schema、依赖均未修改。隔离测试分支当前 HEAD 为 `5bd73065267753ecbdc867d88ee4063d109eaa59`。
+- 生产分支本批开始核验时 HEAD（2026-12-09）为 `f49c7e4367acc836439ae85d94f6bd7291798bc4`；生产运行时代码、生产测试、协议、schema、依赖均未修改。隔离测试代码 SHA 为 `5bd73065267753ecbdc867d88ee4063d109eaa59`；本节文档提交后隔离分支 HEAD 推进至 `ca7f80516a5e9b417c0f4b22d9e0d37f4679aad2`，仅增加本报告记录，不改变本节所引用的被测代码 SHA。
 - Stage 0 仍为 `IN_PROGRESS / NOT PASSED / NOT EXIT`；P4-19 状态不因本节改变。不得进入 Stage 1，不得同步生产。Stage 0 Exit 后仍必须先完成 Framework Design Freeze；Armbian systemd 现场证据仍须用户授权后单独取得。
