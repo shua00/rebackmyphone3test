@@ -1,62 +1,282 @@
-# TS-NET-01 Server2 IP provenance / report-ordering repair batch
+"""Real HTTP listener test for same-device report completion inversion."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
 
-Status: Candidate implementation in progress; not production-applied.
-
-## Fixed inputs
-- Production repository: `shua00/rebackmyphone3`
-- Production branch: `feature/lan-p2p-v2-only`
-- Pinned production Baseline: `1570d632f6be86a7895ad95b401b49706b90c13e`
-- Candidate parent: `30bbcbd45d3bdd8def8a31836f27298982a87f36`
-- Candidate branch: `candidate/ts-net-01-server2-ip-provenance-20261209`
-
-## Intended repair constraints
-1. HTTP `source_ip` records the TCP peer only. It must not be used as a device IP match or UDP destination.
-2. `local_ip` is device-reported metadata and may support explicit device selection/display, but is not proof of an observed UDP endpoint.
-3. `udp_source_ip` is usable only with a fresh, server-recorded UDP observation timestamp. Missing, future, expired, or offline observations fail closed.
-4. HTTP report rows may remain durably stored for history, but an older report must not replace the live device snapshot.
-5. Device timestamp is the primary report ordering field. `uptime_ms` is a same-timestamp tie-breaker. Because no stable boot/instance ID exists in the current protocol, a wall-clock rollback alone cannot prove reboot; older timestamps are rejected conservatively.
-6. No protocol, database schema, dependency, Android runtime, or production repository runtime change is included in this batch.
-
-## Candidate implementation changes
-- Added a 10-minute TTL for UDP-observed source endpoints and a distinct `udp_source_received_at` in-memory field.
-- Excluded HTTP `source_ip` from target-device IP matching and route/display candidate lists.
-- Added monotonic report-state publication shared by single and batch report handlers.
-- Added differential helper tests: the pinned production Baseline is expected to retain the characterized unsafe behavior; Candidate tests assert the repaired behavior.
-
-## Validation still required
-- Real HTTP listener integration: concurrent same-device report completion inversion.
-- Real UDP listener integration: observation timestamp refresh and expiry, followed by `/api/control` send-path verification.
-- Full Python CI on this Candidate branch.
-- Review of all Server2 IP consumers for any remaining routing use of HTTP `source_ip`.
-- Production application remains prohibited until Stage 0 exit and explicit authorization.
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = os.environ.get("TS_NET_EXPECT_PRODUCTION_BASELINE") == "1"
+DEVICE_TOKEN = "your_private_secret_key"
 
 
-## Dynamic verification: real HTTP report completion inversion
+class Server2HttpReportOrderingTests(unittest.TestCase):
+    def _free_port(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
 
-A new real-service test starts an isolated Server2 subprocess and real TCP HTTP listener. The older report is paused after its database commit; a newer report publishes first; then the older request is released. The final live IP is read back through GET /api/cmd_status.
+    def _wait(self, predicate, timeout=12.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.025)
+        return False
 
-- The pinned production Baseline is expected to reproduce the stale overwrite (192.168.1.10).
-- The Candidate is expected to retain the newer snapshot (192.168.1.20).
-- This test does not claim Armbian/systemd field validation and does not yet cover the UDP /api/control send path.
+    def _can_connect(self, port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+                return True
+        except OSError:
+            return False
+
+    def _request(self, port, method, path, body=None, timeout=8.0):
+        payload = b"" if body is None else json.dumps(body).encode("utf-8")
+        request = (
+            f"{method} {path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            "Connection: close\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(payload)}\r\n\r\n"
+        ).encode("ascii") + payload
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(request)
+            chunks = []
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        response = b"".join(chunks)
+        header, _, response_body = response.partition(b"\r\n\r\n")
+        return header.decode("latin1", errors="replace"), response_body
+
+    def test_delayed_old_http_report_cannot_overwrite_newer_live_snapshot(self):
+        port = self._free_port()
+        with tempfile.TemporaryDirectory(prefix="ts-net-report-order-") as tmp:
+            source_root = os.path.abspath(os.environ.get("TS_NET_SOURCE_ROOT", ROOT))
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_SOURCE_ROOT": source_root,
+                "TS_NET_TMP": tmp,
+                "TS_NET_PORT": str(port),
+                "PYTHONUNBUFFERED": "1",
+            })
+            child = textwrap.dedent("""
+                import os, sys, time
+                from pathlib import Path
+                sys.path.insert(0, os.environ["TS_NET_SOURCE_ROOT"])
+                import server2
+                server2.PORT = int(os.environ["TS_NET_PORT"])
+                server2.CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "server2-chat.sqlite3")
+                server2.health_server = lambda: None
+                server2.udp_listener = lambda: None
+                server2.offline_detector = lambda: None
+                server2.cmd_cleaner = lambda: None
+                original_save_report = server2.save_report
+                def gated_save_report(dev_id, data, source_ip):
+                    result = original_save_report(dev_id, data, source_ip)
+                    if data.get("_test_gate") == "old":
+                        Path(os.environ["TS_NET_TMP"], "old-report-saved").touch()
+                        while not Path(os.environ["TS_NET_TMP"], "release-old-report").exists():
+                            time.sleep(0.01)
+                    return result
+                server2.save_report = gated_save_report
+                server2.start_server()
+            """)
+            log_path = Path(tmp) / "server2-child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                try:
+                    self.assertTrue(
+                        self._wait(lambda: self._can_connect(port)),
+                        "Server2 HTTP listener did not start: " +
+                        log_path.read_text(encoding="utf-8", errors="replace")[-8000:],
+                    )
+                    now_ms = int(time.time() * 1000)
+                    old_report = {
+                        "token": DEVICE_TOKEN,
+                        "device_id": "report-order-device",
+                        "timestamp": now_ms - 20_000,
+                        "uptime_ms": 200_000,
+                        "network": {"local_ip": "192.168.1.10"},
+                        "battery": {},
+                        "location": {},
+                        "nearby_wifi": [],
+                        "_test_gate": "old",
+                    }
+                    new_report = {
+                        "token": DEVICE_TOKEN,
+                        "device_id": "report-order-device",
+                        "timestamp": now_ms - 10_000,
+                        "uptime_ms": 210_000,
+                        "network": {"local_ip": "192.168.1.20"},
+                        "battery": {},
+                        "location": {},
+                        "nearby_wifi": [],
+                    }
+                    old_result = {}
+                    def send_old():
+                        old_result["response"] = self._request(port, "POST", "/api/report", old_report)
+                    import threading
+                    old_thread = threading.Thread(target=send_old, daemon=True)
+                    old_thread.start()
+                    marker = Path(tmp) / "old-report-saved"
+                    self.assertTrue(self._wait(marker.exists), "older report did not reach post-commit barrier")
+                    new_header, new_body = self._request(port, "POST", "/api/report", new_report)
+                    self.assertIn("200 OK", new_header)
+                    self.assertIn(b'"status": "success"', new_body)
+                    Path(tmp, "release-old-report").touch()
+                    old_thread.join(timeout=8)
+                    self.assertFalse(old_thread.is_alive(), "older report handler did not leave barrier")
+                    status_header, status_body = self._request(port, "GET", "/api/cmd_status")
+                    self.assertIn("200 OK", status_header)
+                    status = json.loads(status_body.decode("utf-8"))
+                    observed_ip = status["report-order-device"]["ip"]
+                    expected_ip = "192.168.1.10" if BASELINE else "192.168.1.20"
+                    self.assertEqual(expected_ip, observed_ip)
+                finally:
+                    Path(tmp, "release-old-report").touch()
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=5)
 
 
-## Ordering gate refinement
+    def test_delayed_old_http_batch_report_cannot_overwrite_newer_live_snapshot(self):
+        port = self._free_port()
+        with tempfile.TemporaryDirectory(prefix="ts-net-batch-report-order-") as tmp:
+            source_root = os.path.abspath(os.environ.get("TS_NET_SOURCE_ROOT", ROOT))
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_SOURCE_ROOT": source_root,
+                "TS_NET_TMP": tmp,
+                "TS_NET_PORT": str(port),
+                "PYTHONUNBUFFERED": "1",
+            })
+            child = textwrap.dedent("""
+                import os, sys, time
+                from pathlib import Path
+                sys.path.insert(0, os.environ["TS_NET_SOURCE_ROOT"])
+                import server2
+                server2.PORT = int(os.environ["TS_NET_PORT"])
+                server2.CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "server2-chat.sqlite3")
+                server2.health_server = lambda: None
+                server2.udp_listener = lambda: None
+                server2.offline_detector = lambda: None
+                server2.cmd_cleaner = lambda: None
+                original_save_report = server2.save_report
+                def gated_save_report(dev_id, data, source_ip):
+                    result = original_save_report(dev_id, data, source_ip)
+                    if data.get("_test_gate") == "old-batch":
+                        Path(os.environ["TS_NET_TMP"], "old-batch-report-saved").touch()
+                        while not Path(os.environ["TS_NET_TMP"], "release-old-batch-report").exists():
+                            time.sleep(0.01)
+                    return result
+                server2.save_report = gated_save_report
+                server2.start_server()
+            """)
+            log_path = Path(tmp) / "server2-child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                try:
+                    self.assertTrue(
+                        self._wait(lambda: self._can_connect(port)),
+                        "Server2 HTTP listener did not start: " +
+                        log_path.read_text(encoding="utf-8", errors="replace")[-8000:],
+                    )
+                    now_ms = int(time.time() * 1000)
+                    old_item = {
+                        "token": DEVICE_TOKEN,
+                        "device_id": "report-order-device",
+                        "timestamp": now_ms - 20_000,
+                        "uptime_ms": 200_000,
+                        "network": {"local_ip": "192.168.1.10"},
+                        "battery": {},
+                        "location": {},
+                        "nearby_wifi": [],
+                        "_test_gate": "old-batch",
+                    }
+                    batch = {
+                        "token": DEVICE_TOKEN,
+                        "device_id": "report-order-device",
+                        "reports": [old_item],
+                    }
+                    old_result = {}
+                    def send_old_batch():
+                        old_result["response"] = self._request(
+                            port, "POST", "/api/report_batch", batch)
+                    import threading
+                    old_thread = threading.Thread(target=send_old_batch, daemon=True)
+                    old_thread.start()
+                    marker = Path(tmp) / "old-batch-report-saved"
+                    self.assertTrue(
+                        self._wait(marker.exists),
+                        "older batch report did not reach post-commit barrier",
+                    )
+                    new_report = {
+                        "token": DEVICE_TOKEN,
+                        "device_id": "report-order-device",
+                        "timestamp": now_ms - 10_000,
+                        "uptime_ms": 210_000,
+                        "network": {"local_ip": "192.168.1.20"},
+                        "battery": {},
+                        "location": {},
+                        "nearby_wifi": [],
+                    }
+                    new_header, new_body = self._request(
+                        port, "POST", "/api/report", new_report)
+                    self.assertIn("200 OK", new_header)
+                    self.assertIn(b'"status": "success"', new_body)
+                    Path(tmp, "release-old-batch-report").touch()
+                    old_thread.join(timeout=8)
+                    self.assertFalse(old_thread.is_alive(),
+                                     "older batch handler did not leave barrier")
+                    batch_header, batch_body = old_result["response"]
+                    self.assertIn("200 OK", batch_header)
+                    self.assertIn(b'"accepted": 1', batch_body)
+                    status_header, status_body = self._request(
+                        port, "GET", "/api/cmd_status")
+                    self.assertIn("200 OK", status_header)
+                    status = json.loads(status_body.decode("utf-8"))
+                    expected_ip = "192.168.1.10" if BASELINE else "192.168.1.20"
+                    self.assertEqual(expected_ip, status["report-order-device"]["ip"])
+                finally:
+                    Path(tmp, "release-old-batch-report").touch()
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=5)
 
-The report ordering comparator now uses only the device report timestamp. Generic received_at is deliberately excluded from ordering because UDP chat ingress also updates that field; comparing an HTTP device timestamp to a more recent server receive time could reject a valid report under ordinary clock skew. If the current state has no report timestamp (for example, UDP-only state), the first HTTP report may publish. If a current report timestamp exists and the incoming report omits its device timestamp, the incoming report fails closed.
 
 
-## Timestamp validity boundary
-
-The live-state comparator now accepts only millisecond device timestamps that pass the same basic validity envelope as save_report: at least 1e12 and no more than 24 hours ahead of server received_at. Seconds-scale or far-future timestamps are not ordering keys. This avoids a malformed timestamp pinning the in-memory snapshot ahead of subsequent valid reports.
-
-
-## Dynamic verification: real control endpoint consumes UDP route freshness
-
-A new subprocess test starts the real Server2 HTTP listener, seeds a known UDP observation into the isolated in-memory device state, calls POST /api/control with force_report/all, and captures the actual send_udp_broadcast destinations. A fresh observation remains eligible; an 11-minute-old observation marked offline is still selected by the pinned Baseline but excluded by Candidate, while subnet broadcast fallback remains.
-
-This test validates the real HTTP control handler and send-target selection, but it does not claim that a real UDP packet refreshed the observation timestamp; the ingress timestamp assignment is separately covered by source inspection and the listener code path.
+if __name__ == "__main__":
+    unittest.main()
 
 
-## Dynamic verification: real UDP listener ingress timestamp
+## Dynamic verification: reverse-proxy TCP peer isolation
 
-The control-route suite now also sends a valid authenticated chat.message packet through a real UDP socket into the real Server2 UDP listener. It verifies the source IP becomes visible through GET /api/cmd_status and is selected by POST /api/control while fresh. A test-only barrier then ages the observation to 11 minutes and marks it offline; Baseline continues selecting it, while Candidate excludes it and keeps broadcast fallback. This closes the earlier seeded-state-only limitation for UDP ingress freshness.
+A real Server2 HTTP listener is reached through a separate loopback TCP forwarding proxy. The report's self-reported local_ip is 192.168.1.55 while Server2 observes the proxy TCP peer as 127.0.0.1. The test then asks the production target-matching helper whether 127.0.0.1 identifies that device: the pinned Baseline does, because it treats HTTP source_ip as a device address; Candidate does not. This validates the proxy-peer distinction in an isolated reverse-proxy topology, not a Cloudflare production deployment.
+
+## Dynamic verification: delayed batch report completion inversion
+
+A real POST /api/report_batch request is paused after its report has been durably saved. A newer single POST /api/report is published first, then the old batch handler is released. The fixed Baseline reproduces the stale overwrite; Candidate retains the newer snapshot. This is separate from the single-report ordering test and runs against both Candidate and the pinned Baseline wrapper.

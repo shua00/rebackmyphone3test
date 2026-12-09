@@ -269,5 +269,136 @@ class Server2HttpReportOrderingTests(unittest.TestCase):
 
 
 
+    def test_http_proxy_tcp_peer_is_not_a_device_ip_match_candidate(self):
+        import threading
+        import select
+
+        backend_port = self._free_port()
+        proxy_port = self._free_port()
+        with tempfile.TemporaryDirectory(prefix="ts-net-http-proxy-source-") as tmp:
+            source_root = os.path.abspath(os.environ.get("TS_NET_SOURCE_ROOT", ROOT))
+            env = os.environ.copy()
+            env.update({
+                "TS_NET_SOURCE_ROOT": source_root,
+                "TS_NET_TMP": tmp,
+                "TS_NET_PORT": str(backend_port),
+                "PYTHONUNBUFFERED": "1",
+            })
+            child = textwrap.dedent("""
+                import os, sys, time, threading, json
+                from pathlib import Path
+                sys.path.insert(0, os.environ["TS_NET_SOURCE_ROOT"])
+                import server2
+                server2.PORT = int(os.environ["TS_NET_PORT"])
+                server2.CHAT_DEDUP_DB = os.path.join(os.environ["TS_NET_TMP"], "server2-chat.sqlite3")
+                server2.health_server = lambda: None
+                server2.udp_listener = lambda: None
+                server2.offline_detector = lambda: None
+                server2.cmd_cleaner = lambda: None
+                def observe_published_report():
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        with server2.state_lock:
+                            info = dict(server2.ALL_DEVICES_STATUS.get("proxy-source-device", {}))
+                        if info:
+                            result = {
+                                "source_ip": info.get("source_ip"),
+                                "matches": server2.resolve_target_devices("127.0.0.1"),
+                            }
+                            Path(os.environ["TS_NET_TMP"], "proxy-observation.json").write_text(
+                                json.dumps(result), encoding="utf-8")
+                            return
+                        time.sleep(0.01)
+                threading.Thread(target=observe_published_report, daemon=True).start()
+                server2.start_server()
+            """)
+            log_path = Path(tmp) / "server2-child.log"
+            with log_path.open("w", encoding="utf-8") as log_file:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", child],
+                    cwd=tmp, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+                )
+                proxy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                proxy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                proxy.bind(("127.0.0.1", proxy_port))
+                proxy.listen(4)
+                proxy.settimeout(0.2)
+                stop_proxy = threading.Event()
+
+                def proxy_loop():
+                    while not stop_proxy.is_set():
+                        try:
+                            downstream, _ = proxy.accept()
+                        except socket.timeout:
+                            continue
+                        except OSError:
+                            return
+                        try:
+                            upstream = socket.create_connection(("127.0.0.1", backend_port), timeout=5)
+                            peers = [downstream, upstream]
+                            while peers:
+                                readable, _, _ = select.select(peers, [], [], 0.5)
+                                for current in readable:
+                                    payload = current.recv(65536)
+                                    if not payload:
+                                        for peer in peers:
+                                            try: peer.close()
+                                            except OSError: pass
+                                        peers = []
+                                        break
+                                    other = upstream if current is downstream else downstream
+                                    other.sendall(payload)
+                        except OSError:
+                            pass
+                        finally:
+                            for peer in (downstream, locals().get("upstream")):
+                                if peer is not None:
+                                    try: peer.close()
+                                    except OSError: pass
+
+                proxy_thread = threading.Thread(target=proxy_loop, daemon=True)
+                proxy_thread.start()
+                try:
+                    self.assertTrue(
+                        self._wait(lambda: self._can_connect(backend_port)),
+                        "Server2 HTTP listener did not start: " +
+                        log_path.read_text(encoding="utf-8", errors="replace")[-8000:],
+                    )
+                    now_ms = int(time.time() * 1000)
+                    report = {
+                        "token": DEVICE_TOKEN,
+                        "device_id": "proxy-source-device",
+                        "timestamp": now_ms,
+                        "uptime_ms": 1000,
+                        "network": {"local_ip": "192.168.1.55"},
+                        "battery": {},
+                        "location": {},
+                        "nearby_wifi": [],
+                    }
+                    header, body = self._request(proxy_port, "POST", "/api/report", report)
+                    self.assertIn("200 OK", header)
+                    self.assertIn(b'"status": "success"', body)
+                    marker = Path(tmp) / "proxy-observation.json"
+                    self.assertTrue(self._wait(marker.exists),
+                                    "HTTP proxy report was not published: " +
+                                    log_path.read_text(encoding="utf-8", errors="replace")[-8000:])
+                    observed = json.loads(marker.read_text(encoding="utf-8"))
+                    self.assertEqual("127.0.0.1", observed["source_ip"])
+                    expected_matches = ["proxy-source-device"] if BASELINE else []
+                    self.assertEqual(expected_matches, observed["matches"])
+                finally:
+                    stop_proxy.set()
+                    proxy.close()
+                    proxy_thread.join(timeout=2)
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=5)
+
+
+
 if __name__ == "__main__":
     unittest.main()
