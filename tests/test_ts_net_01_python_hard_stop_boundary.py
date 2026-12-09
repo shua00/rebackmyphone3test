@@ -42,6 +42,16 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
             except OSError:
                 return False
 
+    def _local_ipv4(self):
+        # Resolve the address selected by the host routing table without
+        # sending a packet; both services may bind the LAN-facing address.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.connect(("192.0.2.1", 9))
+                return probe.getsockname()[0]
+            except OSError:
+                return "127.0.0.1"
+
     def _child_script(self, service):
         if service == "chat":
             return """
@@ -120,7 +130,7 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                                 self._wait(lambda: not self._can_bind(udp, socket.SOCK_DGRAM)),
                                 service + " UDP listener did not bind",
                             )
-                            client = socket.create_connection(("127.0.0.1", tcp), timeout=3)
+                            client = socket.create_connection((self._local_ipv4(), tcp), timeout=3)
                             client.sendall(b"GET /held HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n")
                             self.assertTrue(
                                 self._wait(lambda: Path(tmp, "handler-started").exists()),
