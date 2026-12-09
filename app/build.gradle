@@ -21,8 +21,11 @@ android {
         manifestPlaceholders = [diagnosticsEnabled: includeDiagnostics.toString()]
         buildConfigField "boolean", "DIAGNOSTICS_ENABLED", includeDiagnostics.toString()
 
-        // ★ 自动生成格式为 YYYYMMDD-HHmm 的版本号（例如 20261110-1930）
-        def buildTime = new java.text.SimpleDateFormat("yyyyMMdd-HHmm").format(new java.util.Date())
+        // ★ 自动生成 GMT+8（Asia/Shanghai）格式的版本号
+        // 格式：YYYYMMDD-HHmm，例如 20261203-1404
+        def buildTimeFormat = new java.text.SimpleDateFormat("yyyyMMdd-HHmm")
+        buildTimeFormat.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+        def buildTime = buildTimeFormat.format(new java.util.Date())
         buildConfigField "String", "AUTO_BUILD_VERSION", "\"${buildTime}\""
     }
 

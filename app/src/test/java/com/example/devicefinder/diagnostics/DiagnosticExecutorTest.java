@@ -17,6 +17,31 @@ public class DiagnosticExecutorTest {
         return DiagnosticRun.Metadata.create(1000, "1.0", "abc123",
                 "TestDevice", 34, "wifi", "SECURE", "sender");
     }
+
+    /**
+     * A Probe signals its own exit just before returning to DiagnosticExecutor's wrapper.
+     * The process-wide worker slot is released only after that return, so wait for an actual
+     * successful follow-up Probe rather than treating the inner latch as the release barrier.
+     */
+    private void awaitProbeWorkerSlotReleased() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+        while (System.nanoTime() < deadline) {
+            DiagnosticExecutor.TestCase sentinel = new DiagnosticExecutor.TestCase(
+                    "slot_release_barrier", new DiagnosticExecutor.Probe() {
+                public boolean isSupported() { return true; }
+                public Map<String, Long> execute() { return Collections.emptyMap(); }
+            }, 500L);
+            DiagnosticRun run = DiagnosticExecutor.execute(metadata(),
+                    Collections.singletonList(sentinel), 1, null, null);
+            if (!"WORKER_BUSY".equals(run.cases.get(0).failureCode)) {
+                assertTrue("sentinel Probe must pass once the prior worker slot is released",
+                        run.isCompleteAndPassing());
+                return;
+            }
+            Thread.sleep(5L);
+        }
+        fail("timed-out Probe worker exited but its process-wide slot was not released");
+    }
     @Test public void executesSupportedProbeAndCollectsProgressAndMetrics() {
         AtomicInteger progress = new AtomicInteger();
         DiagnosticExecutor.TestCase probe = new DiagnosticExecutor.TestCase(
@@ -110,6 +135,7 @@ public class DiagnosticExecutorTest {
             releaseWorker.countDown();
             assertTrue("Probe worker did not exit after release",
                     workerExited.await(2, TimeUnit.SECONDS));
+            awaitProbeWorkerSlotReleased();
         }
     }
 
@@ -163,6 +189,7 @@ public class DiagnosticExecutorTest {
             releaseFirstWorker.countDown();
             assertTrue("first Probe worker did not exit after release",
                     firstWorkerExited.await(2, TimeUnit.SECONDS));
+            awaitProbeWorkerSlotReleased();
         }
     }
 
