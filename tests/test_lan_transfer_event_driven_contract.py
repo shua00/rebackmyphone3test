@@ -46,7 +46,7 @@ class LanTransferEventDrivenContractTests(unittest.TestCase):
         refresh = self.source[start:end]
         self.assertIn("refreshLanTransferTcpListener(reason)", refresh)
         start = self.source.index("private static final class WifiLanNetworkCallback")
-        end = self.source.index("private boolean unregisterNetworkCallbackSafely", start)
+        end = self.source.index("// OEM hotspot/AP transitions", start)
         callbacks = self.source[start:end]
         self.assertIn("refreshWifiLanTransport(\"Wi-Fi available\")", callbacks)
         self.assertIn("refreshWifiLanTransport(\"Wi-Fi lost\")", callbacks)

@@ -2394,9 +2394,9 @@ class LanP2PCoreTests(unittest.TestCase):
 
         default_start = source.index("private static final class DefaultNetworkCallback")
         wifi_start = source.index("private static final class WifiLanNetworkCallback", default_start)
-        callback_helper_start = source.index("private boolean unregisterNetworkCallbackSafely", wifi_start)
+        wifi_class_end = source.index("// OEM hotspot/AP transitions", wifi_start)
         default_callback = source[default_start:wifi_start]
-        wifi_callback = source[wifi_start:callback_helper_start]
+        wifi_callback = source[wifi_start:wifi_class_end]
         self.assertEqual(default_callback.count('executeMaintenance("peer-route-refresh"'), 4)
         # Refresh calls belong inside queued Runnable lambdas, not on callback threads.
         self.assertEqual(len(re.findall(
