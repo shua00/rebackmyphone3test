@@ -70,7 +70,7 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
     def _child_script(self, service):
         if service == "chat":
             return """
-                import os, sys, time
+                import os, sys, time, threading
                 from pathlib import Path
                 sys.path.insert(0, os.environ["TS_NET_SOURCE_ROOT"])
                 import chat
@@ -93,7 +93,14 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                         Path("http-bound").touch()
                         return result
                 chat.HTTPServer = MarkedHTTPServer
-                chat._run_service()
+                if hasattr(chat, "_run_service"):
+                    chat._run_service()
+                else:
+                    # Pinned pre-coordinator baseline: mirror its real __main__
+                    # startup sequence without importing it as __main__.
+                    threading.Thread(target=chat.udp_listener, daemon=True).start()
+                    server = chat.HTTPServer(("0.0.0.0", chat.WEB_PORT), chat.RequestHandler)
+                    server.serve_forever()
             """
         if service == "rescue2":
             return """
@@ -126,7 +133,14 @@ class PythonHardStopBoundaryTests(unittest.TestCase):
                         Path("http-bound").touch()
                         return result
                 rescue2.ThreadingHTTPServer = MarkedHTTPServer
-                rescue2._run_service()
+                if hasattr(rescue2, "_run_service"):
+                    rescue2._run_service()
+                else:
+                    # Pinned pre-coordinator baseline starts independent HTTP
+                    # and UDP listener threads, then blocks in its menu input.
+                    threading.Thread(target=rescue2.start_log_receiver, daemon=True).start()
+                    threading.Thread(target=rescue2.udp_listener, daemon=True).start()
+                    threading.Event().wait()
             """
         raise AssertionError("unknown service: " + service)
 
