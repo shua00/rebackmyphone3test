@@ -1,58 +1,120 @@
-"""Characterize Server2's IP provenance and observed-UDP candidate boundary.
-
-The same class is run against the Candidate checkout and the pinned production
-Baseline by PythonProductionBaselineHarnessTests.
-"""
-import json
+"""Differential characterization for Server2 IP provenance and report ordering."""
 import os
-import sys
+import time
 import unittest
-from pathlib import Path
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE_ROOT = Path(os.environ.get("TS_NET_SOURCE_ROOT", str(ROOT))).resolve()
-sys.path.insert(0, str(SOURCE_ROOT))
-
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import sys
+sys.path.insert(0, ROOT)
 import server2
+
+BASELINE = os.environ.get("TS_NET_EXPECT_PRODUCTION_BASELINE") == "1"
 
 
 class Server2IpProvenanceTests(unittest.TestCase):
 
-    def test_http_proxy_source_and_self_reported_ips_do_not_become_udp_route(self):
+    def test_http_proxy_source_is_not_a_device_ip_match_candidate(self):
+        info = {
+            "source_ip": "203.0.113.44",
+            "local_ip": "192.168.1.55",
+            "network": {"local_ip": "192.168.1.55"},
+        }
+        with patch.dict(server2.ALL_DEVICES_STATUS, {"device-a": info}, clear=True):
+            if BASELINE:
+                self.assertEqual(["device-a"], server2.resolve_target_devices("203.0.113.44"))
+            else:
+                self.assertEqual([], server2.resolve_target_devices("203.0.113.44"))
+            self.assertEqual(["device-a"], server2.resolve_target_devices("192.168.1.55"))
+
+    def test_http_source_and_self_reported_ip_do_not_become_udp_route(self):
         info = {
             "source_ip": "203.0.113.44",
             "local_ip": "192.168.1.55",
             "last_valid_ip": "192.168.1.55",
-            "received_at": 1760000000000,
         }
         self.assertEqual((None, None), server2.resolve_device_udp_route(info, "192.168.1.3"))
 
-    def test_stale_offline_udp_source_is_still_returned_as_observed_candidate(self):
+    def test_stale_or_unstamped_udp_source_is_not_a_candidate(self):
         info = {
-            "source_ip": "203.0.113.44",
-            "local_ip": "192.168.1.55",
-            "last_valid_ip": "192.168.1.55",
             "udp_source_ip": "198.51.100.27",
+            "udp_source_received_at": int(time.time() * 1000) - 60 * 60 * 1000,
             "received_at": 1,
             "offline_alerted": True,
         }
-        self.assertEqual(
-            (None, "198.51.100.27"),
-            server2.resolve_device_udp_route(info, "192.168.1.3"),
-        )
+        expected = (None, "198.51.100.27") if BASELINE else (None, None)
+        self.assertEqual(expected, server2.resolve_device_udp_route(info, "192.168.1.3"))
+        unstamped = {"udp_source_ip": "198.51.100.27"}
+        expected_unstamped = (None, "198.51.100.27") if BASELINE else (None, None)
+        self.assertEqual(expected_unstamped, server2.resolve_device_udp_route(unstamped, "192.168.1.3"))
+
+    def test_fresh_udp_observation_is_eligible_for_remote_route(self):
+        info = {
+            "udp_source_ip": "10.40.0.23",
+            "udp_source_received_at": int(time.time() * 1000) - 1000,
+            "received_at": 1,
+        }
+        self.assertEqual((None, "10.40.0.23"),
+                         server2.resolve_device_udp_route(info, "192.168.1.3"))
+
+    def test_future_udp_observation_is_rejected(self):
+        info = {
+            "udp_source_ip": "10.40.0.23",
+            "udp_source_received_at": int(time.time() * 1000) + 60_000,
+        }
+        expected = (None, "10.40.0.23") if BASELINE else (None, None)
+        self.assertEqual(expected, server2.resolve_device_udp_route(info, "192.168.1.3"))
 
     def test_invalid_udp_source_addresses_are_rejected(self):
         for address in ("127.0.0.1", "169.254.1.2", "224.0.0.1", "0.0.0.0"):
             with self.subTest(address=address):
-                self.assertEqual((None, None), server2.resolve_device_udp_route(
-                    {"udp_source_ip": address}, "192.168.1.3"))
+                info = {
+                    "udp_source_ip": address,
+                    "udp_source_received_at": int(time.time() * 1000),
+                }
+                self.assertEqual((None, None),
+                                 server2.resolve_device_udp_route(info, "192.168.1.3"))
 
-    def test_udp_source_is_remote_candidate_even_when_server_subnet_differs(self):
-        info = {"udp_source_ip": "10.40.0.23", "received_at": 1}
-        self.assertEqual(
-            (None, "10.40.0.23"),
-            server2.resolve_device_udp_route(info, "192.168.1.3"),
-        )
+    @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
+    def test_report_state_ordering_rejects_delayed_old_report_and_accepts_reboot_with_new_clock(self):
+        current = {"timestamp": 2_000_000, "uptime_ms": 200, "received_at": 2_100_000}
+        delayed = {"timestamp": 1_000_000, "uptime_ms": 1000, "received_at": 2_200_000}
+        rebooted = {"timestamp": 3_000_000, "uptime_ms": 10, "received_at": 3_100_000}
+        same_time_newer_uptime = {"timestamp": 3_000_000, "uptime_ms": 20, "received_at": 3_200_000}
+        same_time_older_uptime = {"timestamp": 3_000_000, "uptime_ms": 5, "received_at": 3_300_000}
+        self.assertFalse(server2._is_report_state_newer(current, delayed))
+        self.assertTrue(server2._is_report_state_newer(current, rebooted))
+        self.assertTrue(server2._is_report_state_newer(rebooted, same_time_newer_uptime))
+        self.assertFalse(server2._is_report_state_newer(same_time_newer_uptime, same_time_older_uptime))
+
+    @unittest.skipIf(BASELINE, "the pinned production baseline has no atomic report publisher")
+    def test_stale_report_does_not_replace_current_state_and_http_source_stays_non_routable(self):
+        current = {
+            "timestamp": 2_000_000,
+            "uptime_ms": 200,
+            "received_at": 2_100_000,
+            "network": {"local_ip": "192.168.1.55"},
+            "udp_source_ip": "10.40.0.23",
+            "udp_source_received_at": int(time.time() * 1000),
+            "last_chat": 2_100_000,
+        }
+        with patch.dict(server2.ALL_DEVICES_STATUS, {"device-a": current}, clear=True):
+            self.assertFalse(server2._publish_report_state(
+                "device-a",
+                {"timestamp": 1_000_000, "uptime_ms": 100, "received_at": 2_200_000,
+                 "network": {"local_ip": "192.168.1.99"}},
+                "203.0.113.44"))
+            self.assertEqual("192.168.1.55", server2.ALL_DEVICES_STATUS["device-a"]["network"]["local_ip"])
+            self.assertTrue(server2._publish_report_state(
+                "device-a",
+                {"timestamp": 3_000_000, "uptime_ms": 10, "received_at": 3_100_000,
+                 "network": {"local_ip": "192.168.1.99"}},
+                "203.0.113.44"))
+            merged = server2.ALL_DEVICES_STATUS["device-a"]
+            self.assertEqual("203.0.113.44", merged["source_ip"])
+            self.assertEqual("10.40.0.23", merged["udp_source_ip"])
+            self.assertEqual("192.168.1.99", merged["local_ip"])
+            self.assertEqual([], server2.resolve_target_devices("203.0.113.44"))
 
 
 if __name__ == "__main__":

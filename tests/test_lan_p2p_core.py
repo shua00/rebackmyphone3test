@@ -9828,6 +9828,7 @@ class PythonProductionBaselineHarnessTests(unittest.TestCase):
 
             env = os.environ.copy()
             env["TS_NET_SOURCE_ROOT"] = str(baseline_root)
+            env["TS_NET_EXPECT_PRODUCTION_BASELINE"] = "1"
             env["PYTHONPATH"] = os.pathsep.join(
                 [str(baseline_root), str(repo_root), env.get("PYTHONPATH", "")]
             )

@@ -1,0 +1,31 @@
+# TS-NET-01 Server2 IP provenance / report-ordering repair batch
+
+Status: Candidate implementation in progress; not production-applied.
+
+## Fixed inputs
+- Production repository: `shua00/rebackmyphone3`
+- Production branch: `feature/lan-p2p-v2-only`
+- Pinned production Baseline: `1570d632f6be86a7895ad95b401b49706b90c13e`
+- Candidate parent: `30bbcbd45d3bdd8def8a31836f27298982a87f36`
+- Candidate branch: `candidate/ts-net-01-server2-ip-provenance-20261209`
+
+## Intended repair constraints
+1. HTTP `source_ip` records the TCP peer only. It must not be used as a device IP match or UDP destination.
+2. `local_ip` is device-reported metadata and may support explicit device selection/display, but is not proof of an observed UDP endpoint.
+3. `udp_source_ip` is usable only with a fresh, server-recorded UDP observation timestamp. Missing, future, expired, or offline observations fail closed.
+4. HTTP report rows may remain durably stored for history, but an older report must not replace the live device snapshot.
+5. Device timestamp is the primary report ordering field. `uptime_ms` is a same-timestamp tie-breaker. Because no stable boot/instance ID exists in the current protocol, a wall-clock rollback alone cannot prove reboot; older timestamps are rejected conservatively.
+6. No protocol, database schema, dependency, Android runtime, or production repository runtime change is included in this batch.
+
+## Candidate implementation changes
+- Added a 10-minute TTL for UDP-observed source endpoints and a distinct `udp_source_received_at` in-memory field.
+- Excluded HTTP `source_ip` from target-device IP matching and route/display candidate lists.
+- Added monotonic report-state publication shared by single and batch report handlers.
+- Added differential helper tests: the pinned production Baseline is expected to retain the characterized unsafe behavior; Candidate tests assert the repaired behavior.
+
+## Validation still required
+- Real HTTP listener integration: concurrent same-device report completion inversion.
+- Real UDP listener integration: observation timestamp refresh and expiry, followed by `/api/control` send-path verification.
+- Full Python CI on this Candidate branch.
+- Review of all Server2 IP consumers for any remaining routing use of HTTP `source_ip`.
+- Production application remains prohibited until Stage 0 exit and explicit authorization.

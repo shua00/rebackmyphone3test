@@ -177,6 +177,8 @@ HEALTH_PORT = 8081
 # ★ 2026-11-20 [P0] HTTP 请求边界：请求头与请求体分别限额，避免慢速/超大请求长期占用 worker。
 HTTP_MAX_HEADER_BYTES = 64 * 1024
 HTTP_MAX_BODY_BYTES = 32 * 1024 * 1024  # 媒体上传仍可用，统一上限 32MB
+# UDP source IP is only a short-lived observation, not a durable peer lease.
+UDP_SOURCE_ROUTE_TTL_MS = 10 * 60 * 1000
 UDP_LISTENING = False
 # ★★ FIX-1B 2026-11-19：把"设备口令"与"控制口令"彻底拆开。
 #   FIX-1 的坑：DF_AUTH_TOKEN 一个变量同时管三处——
@@ -908,33 +910,116 @@ def _state_lock_snapshot():
     return _Ctx()
 
 
+def _fresh_udp_source_ip(info, now_ms=None):
+    """Return a recent UDP-observed IPv4 endpoint; fail closed without observation time."""
+    info = info if isinstance(info, dict) else {}
+    if info.get("offline_alerted"):
+        return None
+    observed_at = info.get("udp_source_received_at")
+    if isinstance(observed_at, bool) or not isinstance(observed_at, int) or observed_at <= 0:
+        return None
+    now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    age_ms = now_ms - observed_at
+    if age_ms < 0 or age_ms > UDP_SOURCE_ROUTE_TTL_MS:
+        return None
+    try:
+        address = ipaddress.ip_address(str(info.get("udp_source_ip")))
+        if address.version != 4 or address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified:
+            return None
+        return str(address)
+    except Exception:
+        return None
+
+
+def _normalized_report_timestamp_ms(report):
+    report = report if isinstance(report, dict) else {}
+    value = report.get("timestamp")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        value = report.get("received_at")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    value = int(value)
+    if value < 10000000000:
+        value *= 1000
+    return value
+
+
+def _is_report_state_newer(current, incoming):
+    """Order live state by device timestamp; uptime is a same-timestamp tie-breaker.
+
+    Without a boot/instance ID, a wall-clock rollback cannot safely prove a reboot.
+    Older timestamps therefore fail closed instead of allowing a delayed old report
+    to overwrite a newer live snapshot.
+    """
+    current = current if isinstance(current, dict) else {}
+    incoming = incoming if isinstance(incoming, dict) else {}
+    current_ts = _normalized_report_timestamp_ms(current)
+    incoming_ts = _normalized_report_timestamp_ms(incoming)
+    if current_ts is None:
+        return True
+    if incoming_ts is None:
+        return False
+    if incoming_ts != current_ts:
+        return incoming_ts > current_ts
+    current_uptime = current.get("uptime_ms")
+    incoming_uptime = incoming.get("uptime_ms")
+    if (isinstance(current_uptime, int) and not isinstance(current_uptime, bool)
+            and isinstance(incoming_uptime, int) and not isinstance(incoming_uptime, bool)
+            and current_uptime != incoming_uptime):
+        return incoming_uptime > current_uptime
+    current_received = current.get("received_at", 0)
+    incoming_received = incoming.get("received_at", 0)
+    return (isinstance(incoming_received, int) and not isinstance(incoming_received, bool)
+            and isinstance(current_received, int) and not isinstance(current_received, bool)
+            and incoming_received >= current_received)
+
+
+def _publish_report_state(dev_id, report_data, http_source_ip):
+    """Atomically publish only a non-regressing report while keeping provenance separate."""
+    incoming = dict(report_data) if isinstance(report_data, dict) else {}
+    with state_lock:
+        current = dict(ALL_DEVICES_STATUS.get(dev_id, {}))
+        if not _is_report_state_newer(current, incoming):
+            return False
+        if "cloud_logs" not in incoming and "cloud_logs" in current:
+            incoming["cloud_logs"] = current["cloud_logs"]
+            incoming["cloud_logs_time"] = current.get("cloud_logs_time", 0)
+        elif "cloud_logs" in incoming:
+            incoming["cloud_logs_time"] = incoming.get("received_at", 0)
+        incoming["source_ip"] = http_source_ip  # HTTP TCP peer only; never a UDP route candidate.
+        incoming["local_ip"] = (incoming.get("network") or {}).get("local_ip", "")
+        incoming["build_version"] = incoming.get("build_version") or current.get("build_version") or "旧版"
+        incoming["protocol_version"] = incoming.get("protocol_version") or current.get("protocol_version") or 1
+        for key in ("udp_source_ip", "udp_source_received_at", "last_chat"):
+            if key in current:
+                incoming[key] = current[key]
+        fresh_udp_ip = _fresh_udp_source_ip(current)
+        last_valid_ip = incoming.get("local_ip") or fresh_udp_ip or current.get("last_valid_ip")
+        if isinstance(last_valid_ip, str) and last_valid_ip and last_valid_ip not in ("0.0.0.0", "127.0.0.1"):
+            incoming["last_valid_ip"] = last_valid_ip
+        ALL_DEVICES_STATUS[dev_id] = incoming
+        return True
+
+
 def resolve_target_devices(target_ip):
     with _state_lock_snapshot() as devices:
         if not devices:
             return []
         if target_ip == "all" or target_ip == "255.255.255.255":
             return list(devices.keys())
-        if isinstance(target_ip, list):
-            ips = set(ip for ip in target_ip if ip and ip != "0.0.0.0")
-            if not ips: return []
-            result = []
-            for dev_id, info in devices.items():
-                candidates = {
-                    info.get("source_ip"),
-                    info.get("udp_source_ip"),
-                    (info.get("network") or {}).get("local_ip"),
-                }
-                if candidates & ips:
-                    result.append(dev_id)
-            return result
+        ips = set(target_ip if isinstance(target_ip, list) else [target_ip])
+        ips = {ip for ip in ips if isinstance(ip, str) and ip and ip != "0.0.0.0"}
+        if not ips:
+            return []
         result = []
         for dev_id, info in devices.items():
+            # source_ip is the HTTP TCP peer (often a proxy), not the device endpoint.
             candidates = {
-                info.get("source_ip"),
-                info.get("udp_source_ip"),
+                info.get("local_ip"),
                 (info.get("network") or {}).get("local_ip"),
+                _fresh_udp_source_ip(info),
             }
-            if target_ip in candidates:
+            if candidates & ips:
                 result.append(dev_id)
         return result
 
@@ -1849,6 +1934,7 @@ def _handle_authenticated_v2_packet(envelope, sock, addr):
             info = ALL_DEVICES_STATUS[sender]
             if not info.get("network"): info["network"] = {}
             info["udp_source_ip"] = addr[0]
+            info["udp_source_received_at"] = now_ms
             info["received_at"] = now_ms
             info.pop("offline_alerted", None)
             info["last_chat"] = now_ms
@@ -1889,6 +1975,7 @@ def _handle_authenticated_v2_packet(envelope, sock, addr):
         info = ALL_DEVICES_STATUS[sender]
         if not info.get("network"): info["network"] = {}
         info["udp_source_ip"] = addr[0]
+        info["udp_source_received_at"] = now_ms
         info["received_at"] = now_ms
         info.pop("offline_alerted", None)
         info["last_chat"] = now_ms
@@ -2264,20 +2351,9 @@ def _detect_local_ip():
     # 🌟 第四级纵深：在三大平台完全不连任何网络、不插网线、不开热点状态下的终极自愈纯字符串兜底
     return "127.0.0.1"
 
-def resolve_device_udp_route(info, server_ip):
-    """返回 (LAN目标, UDP实测目标)。CIDR 仅用于诊断；握手验证完成前不据此启用 LAN 单播。"""
-    info = info if isinstance(info, dict) else {}
-    # 只有 UDP listener 实际观察到的来源地址才可作为单播候选；绝不使用 HTTP source_ip，
-    # 因为 Cloudflare Tunnel/反向代理地址并不是设备可回连地址。CIDR 仅在管理台展示。
-    udp_ip = info.get("udp_source_ip")
-    try:
-        udp_obj = ipaddress.ip_address(str(udp_ip))
-        if udp_obj.version == 4 and not (udp_obj.is_loopback or udp_obj.is_link_local
-                                         or udp_obj.is_multicast or udp_obj.is_unspecified):
-            return None, str(udp_obj)
-    except Exception:
-        pass
-    return None, None
+def resolve_device_udp_route(info, server_ip, now_ms=None):
+    """Return (LAN target, fresh UDP-observed target); HTTP source_ip is never routable."""
+    return None, _fresh_udp_source_ip(info, now_ms)
 
 
 def get_local_ip(force_refresh=False):
@@ -2607,36 +2683,8 @@ def handle_client(client_conn, client_addr):
                     if not save_report(dev_id, item, client_addr[0]):
                         break
 
-                    with state_lock:
-                        if dev_id not in ALL_DEVICES_STATUS:
-                            ALL_DEVICES_STATUS[dev_id] = {}
-                        prev_info = dict(ALL_DEVICES_STATUS[dev_id])
-                        prev_udp_ip = prev_info.get("udp_source_ip")
-                        if "cloud_logs" in item:
-                            prev_info["cloud_logs"] = item["cloud_logs"]
-                            prev_info["cloud_logs_time"] = item["received_at"]
-                        elif "cloud_logs" in prev_info:
-                            item["cloud_logs"] = prev_info["cloud_logs"]
-                            item["cloud_logs_time"] = prev_info.get("cloud_logs_time", 0)
-                        item["source_ip"] = client_addr[0]
-                        item["local_ip"] = (item.get("network") or {}).get("local_ip", "")
-                        # HTTP client_addr 可能是 Cloudflare Tunnel/反向代理地址，不作为设备 last_valid_ip。
-                        # 设备地址优先采用客户端明确上报的 local_ip；其次保留 UDP listener 实测来源地址。
-                        incoming_ips = [item.get("local_ip"), prev_udp_ip, prev_info.get("last_valid_ip")]
-                        valid_ip = next((x for x in incoming_ips if isinstance(x, str) and x
-                                         and not x.startswith(("127.", "169.254.")) and x != "0.0.0.0"), None)
-                        if valid_ip:
-                            item["last_valid_ip"] = valid_ip
-                        # ★ 2026-11-07 [P4.4]
-                        item["build_version"] = (item.get("build_version")
-                                                or prev_info.get("build_version") or "旧版")
-                        item["protocol_version"] = (item.get("protocol_version")
-                                                    or prev_info.get("protocol_version") or 1)
-                        if prev_udp_ip:
-                            item["udp_source_ip"] = prev_udp_ip
-                        if prev_info.get("last_chat"):
-                            item["last_chat"] = prev_info["last_chat"]
-                        ALL_DEVICES_STATUS[dev_id] = item
+                    # Persist every valid report, but never let an older snapshot regress live state.
+                    _publish_report_state(dev_id, item, client_addr[0])
                     all_executed_ids.extend(executed_ids)
                     if command_feedback:
                         feedback_accepted_total += process_command_feedback(batch_dev_id, command_feedback)
@@ -2725,35 +2773,8 @@ def handle_client(client_conn, client_addr):
                 if executed_ids:
                     process_executed_commands(dev_id, executed_ids)
 
-                with state_lock:
-                    if dev_id not in ALL_DEVICES_STATUS:
-                        ALL_DEVICES_STATUS[dev_id] = {}
-                    prev_info = dict(ALL_DEVICES_STATUS[dev_id])
-                    prev_udp_ip = prev_info.get("udp_source_ip")
-                    if "cloud_logs" in data:
-                        prev_info["cloud_logs"] = data["cloud_logs"]
-                        prev_info["cloud_logs_time"] = data["received_at"]
-                    elif "cloud_logs" in prev_info:
-                        data["cloud_logs"] = prev_info["cloud_logs"]
-                        data["cloud_logs_time"] = prev_info.get("cloud_logs_time", 0)
-                    data["source_ip"] = client_addr[0]
-                    data["local_ip"] = (data.get("network") or {}).get("local_ip", "")
-                    # HTTP client_addr 可能是 Cloudflare Tunnel/反向代理地址，不作为设备 last_valid_ip。
-                    incoming_ips = [data.get("local_ip"), prev_udp_ip, prev_info.get("last_valid_ip")]
-                    valid_ip = next((x for x in incoming_ips if isinstance(x, str) and x
-                                     and not x.startswith(("127.", "169.254.")) and x != "0.0.0.0"), None)
-                    if valid_ip:
-                        data["last_valid_ip"] = valid_ip
-                    # ★ 2026-11-07 [P4.4]
-                    data["build_version"] = (data.get("build_version")
-                                              or prev_info.get("build_version") or "旧版")
-                    data["protocol_version"] = (data.get("protocol_version")
-                                                or prev_info.get("protocol_version") or 1)
-                    if prev_udp_ip:
-                        data["udp_source_ip"] = prev_udp_ip
-                    if prev_info.get("last_chat"):
-                        data["last_chat"] = prev_info["last_chat"]
-                    ALL_DEVICES_STATUS[dev_id] = data
+                # A stale report may be durably stored and ACKed, but cannot regress live state.
+                _publish_report_state(dev_id, data, client_addr[0])
 
                 pending = get_pending_commands(dev_id)
                 next_poll = 30 if pending else 0
@@ -3007,7 +3028,7 @@ def handle_client(client_conn, client_addr):
                 for dev_id, info in devices_snapshot.items():
                     queue = get_pending_commands(dev_id)
                     last_seen = info.get("received_at", 0) / 1000.0
-                    ip_candidates = [info.get("last_valid_ip"), info.get("local_ip"), (info.get("network") or {}).get("local_ip"), info.get("source_ip"), info.get("udp_source_ip")]
+                    ip_candidates = [info.get("last_valid_ip"), info.get("local_ip"), (info.get("network") or {}).get("local_ip"), _fresh_udp_source_ip(info)]
                     ip = next((x for x in ip_candidates if isinstance(x, str) and x and not x.startswith(("127.", "169.254.")) and x != "0.0.0.0"), "")
                     battery = info.get("battery") or {}
                     batt_level = battery.get("level")
@@ -3499,7 +3520,7 @@ def handle_client(client_conn, client_addr):
                     messages_snapshot = list(CHAT_MESSAGES)
                 devices_by_id = {}
                 for dev_id, info in devices_snapshot.items():
-                    ip = (info.get("source_ip") or info.get("udp_source_ip")
+                    ip = (info.get("last_valid_ip") or _fresh_udp_source_ip(info)
                           or (info.get("network") or {}).get("local_ip"))
                     if ip and ip != "0.0.0.0":
                         devices_by_id[dev_id] = ip
@@ -4064,7 +4085,7 @@ td button.btn-sm:nth-child(3n) { margin-right: 0; }
                         ssid = network.get('wifi_ssid', '?')
                         local_ip_raw = network.get("local_ip", "0.0.0.0")
                         local_ip = local_ip_raw if local_ip_raw and not local_ip_raw.startswith(("127.", "169.254.")) and local_ip_raw != "0.0.0.0" else (info.get("last_valid_ip") or "未知")
-                        source_ip = (info.get("last_valid_ip") or info.get("source_ip") or info.get("udp_source_ip") or local_ip)
+                        source_ip = (info.get("last_valid_ip") or _fresh_udp_source_ip(info) or local_ip)
                         
                         # ★ 修复：如果源IP是回环、代理或内网IP，不作为有效展示/控制IP
                         is_proxy_ip = False

@@ -19,6 +19,7 @@ on:
       - "test/trackingservice-ts-test-01"
       - "test/ts-db-06-storage-pressure"
       - "test/ts-net-01-p0-ingress-lease-20261205"
+      - "candidate/ts-net-01-server2-ip-provenance-20261209"
     paths:
       # Android source and build inputs
       - "app/**"
