@@ -183,6 +183,7 @@ public class TrackingService extends Service implements LocationListener {
         void onRegistrationAttempt();
         void onRegistrationFinished();
         void onDestroyAttempt();
+        void onDestroyStatePublished();
         void registerDefault(ConnectivityManager manager,
                 ConnectivityManager.NetworkCallback callback,
                 android.net.NetworkRequest legacyFallbackRequest);
@@ -197,6 +198,7 @@ public class TrackingService extends Service implements LocationListener {
         @Override public void onRegistrationAttempt() { }
         @Override public void onRegistrationFinished() { }
         @Override public void onDestroyAttempt() { }
+        @Override public void onDestroyStatePublished() { }
         @Override public void registerDefault(ConnectivityManager manager,
                 ConnectivityManager.NetworkCallback callback,
                 android.net.NetworkRequest legacyFallbackRequest) {
@@ -11083,6 +11085,7 @@ public class TrackingService extends Service implements LocationListener {
         lanDispatchGate.closeService(() -> {
             synchronized (networkCallbackRegistrationLock) {
                 serviceDestroyed = true;
+                lifecycleRegistrar.onDestroyStatePublished();
             }
             revokeAllLanPathResourceOwnersForService();
         });

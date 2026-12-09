@@ -37,6 +37,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
         final CountDownLatch registrationAttempts;
         final CountDownLatch registrationFinished;
         final CountDownLatch destroyAttempted = new CountDownLatch(1);
+        final CountDownLatch destroyStatePublished = new CountDownLatch(1);
         final CountDownLatch firstDefaultEntered = new CountDownLatch(1);
         final CountDownLatch allowFirstDefault = new CountDownLatch(1);
         final java.util.concurrent.atomic.AtomicInteger defaultAttempts =
@@ -63,6 +64,10 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
 
         @Override public void onDestroyAttempt() {
             destroyAttempted.countDown();
+        }
+
+        @Override public void onDestroyStatePublished() {
+            destroyStatePublished.countDown();
         }
 
         @Override public void registerDefault(ConnectivityManager manager,
@@ -234,9 +239,16 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
 
             assertTrue("onDestroy must enter while register is still blocked",
                     registrar.destroyAttempted.await(5, TimeUnit.SECONDS));
-            // Release only after teardown has entered its production path. If teardown
-            // does not serialize with registration, the callback is published too late.
+            boolean destroyedPublishedBeforeRegistrationFinished =
+                    registrar.destroyStatePublished.await(500, TimeUnit.MILLISECONDS);
+            assertFalse("onDestroy must not publish destroyed state while register IPC is in flight",
+                    destroyedPublishedBeforeRegistrationFinished);
+
+            // The Candidate may publish destroyed state only after the registration lock
+            // is released and the newly registered pair can be synchronously cleaned up.
             registrar.allowFirstDefault.countDown();
+            assertTrue("destroy state must publish after registration settles",
+                    registrar.destroyStatePublished.await(5, TimeUnit.SECONDS));
 
             assertTrue("the in-flight registration must finish",
                     registrar.registrationFinished.await(5, TimeUnit.SECONDS));
