@@ -151,5 +151,30 @@ class Server2IpProvenanceTests(unittest.TestCase):
             self.assertEqual([], server2.resolve_target_devices("203.0.113.44"))
 
 
+    @unittest.skipIf(BASELINE, "the pinned production baseline sends explicit IPs without route provenance")
+    def test_explicit_udp_targets_require_fresh_observation_not_last_valid_or_local_ip(self):
+        now_ms = int(time.time() * 1000)
+        info = {
+            "local_ip": "192.168.1.55",
+            "network": {"local_ip": "192.168.1.55"},
+            "last_valid_ip": "10.40.0.23",
+            "udp_source_ip": "10.40.0.23",
+            "udp_source_received_at": now_ms - 11 * 60 * 1000,
+            "offline_alerted": True,
+        }
+        with patch.dict(server2.ALL_DEVICES_STATUS, {"device-a": info}, clear=True):
+            self.assertEqual([], server2.resolve_explicit_udp_targets("10.40.0.23"))
+            self.assertEqual([], server2.resolve_explicit_udp_targets("192.168.1.55"))
+            fresh = dict(info)
+            fresh["udp_source_received_at"] = now_ms
+            fresh["offline_alerted"] = False
+            with patch.dict(server2.ALL_DEVICES_STATUS, {"device-a": fresh}, clear=True):
+                self.assertEqual(["10.40.0.23"],
+                                 server2.resolve_explicit_udp_targets("192.168.1.55"))
+                self.assertEqual(["10.40.0.23"],
+                                 server2.resolve_explicit_udp_targets("10.40.0.23"))
+
+
+
 if __name__ == "__main__":
     unittest.main()

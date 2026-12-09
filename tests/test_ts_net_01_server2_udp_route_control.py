@@ -54,7 +54,7 @@ class Server2UdpRouteControlTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def _run_control_send(self, stale):
+    def _run_control_send(self, stale, target_ip="all"):
         port = self._free_port()
         now_ms = int(time.time() * 1000)
         observed_at = now_ms - (11 * 60 * 1000 if stale else 1_000)
@@ -87,6 +87,7 @@ class Server2UdpRouteControlTests(unittest.TestCase):
                     "local_ip": "",
                     "network": {},
                     "udp_source_ip": "10.40.0.23",
+                    "last_valid_ip": "10.40.0.23",
                     "udp_source_received_at": int(os.environ["TS_NET_UDP_OBSERVED_AT"]),
                     "received_at": int(os.environ["TS_NET_UDP_OBSERVED_AT"]),
                     "offline_alerted": os.environ["TS_NET_OFFLINE_ALERTED"] == "1",
@@ -239,6 +240,15 @@ class Server2UdpRouteControlTests(unittest.TestCase):
                         except subprocess.TimeoutExpired:
                             proc.kill()
                             proc.wait(timeout=5)
+
+
+    def test_explicit_stale_last_valid_ip_is_not_used_for_udp_unicast(self):
+        targets = self._run_control_send(stale=True, target_ip=STALE_UDP_IP)
+        if BASELINE:
+            self.assertIn(STALE_UDP_IP, targets)
+        else:
+            self.assertNotIn(STALE_UDP_IP, targets)
+
 
 
 if __name__ == "__main__":

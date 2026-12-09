@@ -280,3 +280,12 @@ A real Server2 HTTP listener is reached through a separate loopback TCP forwardi
 ## Dynamic verification: delayed batch report completion inversion
 
 A real POST /api/report_batch request is paused after its report has been durably saved. A newer single POST /api/report is published first, then the old batch handler is released. The fixed Baseline reproduces the stale overwrite; Candidate retains the newer snapshot. This is separate from the single-report ordering test and runs against both Candidate and the pinned Baseline wrapper.
+
+
+## Explicit-target UDP provenance closure (Candidate follow-up)
+
+A full consumer review found that per-device admin buttons supplied raw IP strings to `/api/control`; the explicit-target branch of `smart_send()` previously sent those strings directly, bypassing the fresh UDP observation TTL. This included stale `last_valid_ip` fallbacks and device-reported `local_ip` values.
+
+Candidate now resolves explicit IP selections to known device records, then sends UDP only to each device's fresh `udp_source_ip` observation. Device-reported `local_ip` may still identify a device for HTTP command queueing, but is not itself used as a UDP endpoint. Stale `last_valid_ip` remains a display/history hint only. Per-device UI buttons no longer fall back to `last_valid_ip`; when neither a report-provided local IP nor a fresh UDP observation exists, those direct controls are disabled rather than targeting an old address.
+
+New differential coverage includes helper-level explicit target resolution, a real `POST /api/control` stale explicit-IP send-path test, and a UI source assertion. The pinned Baseline is expected to send the explicit stale IP; Candidate must not.

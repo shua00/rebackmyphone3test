@@ -57,5 +57,14 @@ class Server2ActivePeerDiscoveryUiTests(unittest.TestCase):
         self.assertIn('float(peer.get("lease_expires_at") or 0) > now', source)
 
 
+    def test_per_device_controls_do_not_fall_back_to_stale_last_valid_ip(self):
+        source = SERVER.read_text(encoding="utf-8")
+        self.assertIn('reported_local_ip = local_ip_raw if local_ip_raw', source)
+        self.assertIn('btn_ip = reported_local_ip or _fresh_udp_source_ip(info) or ""', source)
+        self.assertIn('btn_disabled = "" if btn_ip else', source)
+        self.assertNotIn('btn_ip = local_ip if local_ip and local_ip != "0.0.0.0" else source_ip', source)
+
+
+
 if __name__ == "__main__":
     unittest.main()

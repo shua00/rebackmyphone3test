@@ -2361,6 +2361,21 @@ def resolve_device_udp_route(info, server_ip, now_ms=None):
     return None, _fresh_udp_source_ip(info, now_ms)
 
 
+def resolve_explicit_udp_targets(target_ip, now_ms=None):
+    """Resolve an explicit device/IP selection only to fresh UDP-observed endpoints."""
+    dev_ids = resolve_target_devices(target_ip)
+    if not dev_ids:
+        return []
+    with state_lock:
+        devices = {dev_id: dict(ALL_DEVICES_STATUS.get(dev_id, {})) for dev_id in dev_ids}
+    targets = []
+    for info in devices.values():
+        _, observed_ip = resolve_device_udp_route(info, "", now_ms)
+        if observed_ip and observed_ip not in targets:
+            targets.append(observed_ip)
+    return targets
+
+
 def get_local_ip(force_refresh=False):
     """带 TTL 缓存的本机出口 IP。force_refresh=True 强制重探（切网/网卡热插拔时用）。"""
     now = time.time()
@@ -3222,9 +3237,10 @@ def handle_client(client_conn, client_addr):
                     except Exception:
                         local_ip = ""
                     if isinstance(target_ip, list):
-                        for ip in target_ip:
-                            if ip and ip != '0.0.0.0':
-                                sent_pkts += send_func(cmd_prefix, ip)
+                        # Explicit IP selections identify devices; only their fresh UDP-observed
+                        # endpoints may be used for UDP delivery. Never send to raw/stale IPs.
+                        for ip in resolve_explicit_udp_targets(target_ip):
+                            sent_pkts += send_func(cmd_prefix, ip)
                     elif target_ip == "all" or target_ip == "255.255.255.255":
                         # ★ 2026-11-07 修复：改用 state_lock，与 /api/report、clean_device 等写方互斥
                         # ★ 2026-11-18 补丁B：先聚合去重、再一次性发送，总包数受 UDP_TOTAL_PACKET_BUDGET 约束
@@ -3254,7 +3270,12 @@ def handle_client(client_conn, client_addr):
                             #   家属以为是推送逻辑坏了；实际包已广播，只是设备不在列表/不在同网段。
                             extra_msg = "已向子网广播，但当前设备列表为空：请确认手机已在同一 WiFi 下且已成功上报（走流量时 UDP 不可达）"
                     else:
-                        sent_pkts += send_func(cmd_prefix, target_ip)
+                        # An explicit target is a selector, not proof of a reachable endpoint.
+                        # Resolve it to the device's fresh UDP observation before unicast.
+                        for ip in resolve_explicit_udp_targets(target_ip):
+                            sent_pkts += send_func(cmd_prefix, ip)
+                        if not sent_pkts and not queued_count:
+                            extra_msg = "目标设备没有新鲜的 UDP 实测地址；未向陈旧或自报地址发送 UDP"
                     return sent_pkts > 0
 
                 # ★ 插件挂载：远程陪伴控制
@@ -4089,7 +4110,8 @@ td button.btn-sm:nth-child(3n) { margin-right: 0; }
 
                         ssid = network.get('wifi_ssid', '?')
                         local_ip_raw = network.get("local_ip", "0.0.0.0")
-                        local_ip = local_ip_raw if local_ip_raw and not local_ip_raw.startswith(("127.", "169.254.")) and local_ip_raw != "0.0.0.0" else (info.get("last_valid_ip") or "未知")
+                        reported_local_ip = local_ip_raw if local_ip_raw and not local_ip_raw.startswith(("127.", "169.254.")) and local_ip_raw != "0.0.0.0" else ""
+                        local_ip = reported_local_ip or (info.get("last_valid_ip") or "未知")
                         source_ip = (info.get("last_valid_ip") or _fresh_udp_source_ip(info) or local_ip)
                         
                         # ★ 修复：如果源IP是回环、代理或内网IP，不作为有效展示/控制IP
@@ -4145,16 +4167,18 @@ td button.btn-sm:nth-child(3n) { margin-right: 0; }
                         html += f"<td class='hide-mobile'>{ap_list_html}</td>"
 
                         html += f"<td>"
-                        # ★ 修复：控制按钮永远优先使用手机真实的局域网 IP (local_ip)
-                        btn_ip = local_ip if local_ip and local_ip != "0.0.0.0" else source_ip
-                        html += f"<button class='btn-sm' onclick=\"sendCmd('force_report', '', '{btn_ip}')\">同步</button>"
-                        html += f"<button class='btn-sm' onclick=\"sendScreenMsg('{btn_ip}')\">提示</button>"
-                        html += f"<button class='btn-sm btn-danger' onclick=\"sendCmd('play_alarm', '', '{btn_ip}')\">响铃</button>"
+                        # A device-reported local IP may select the device for HTTP queueing,
+                        # but UDP delivery still requires a fresh listener-observed endpoint.
+                        btn_ip = reported_local_ip or _fresh_udp_source_ip(info) or ""
+                        btn_disabled = "" if btn_ip else " disabled title='无可用的设备自报 IP 或新鲜 UDP 实测地址'"
+                        html += f"<button class='btn-sm'{btn_disabled} onclick=\"sendCmd('force_report', '', '{btn_ip}')\">同步</button>"
+                        html += f"<button class='btn-sm'{btn_disabled} onclick=\"sendScreenMsg('{btn_ip}')\">提示</button>"
+                        html += f"<button class='btn-sm btn-danger'{btn_disabled} onclick=\"sendCmd('play_alarm', '', '{btn_ip}')\">响铃</button>"
 
                         if is_locked:
-                            html += f"<button class='btn-sm btn-warning' onclick=\"sendCmd('unlock_chat', '', '{btn_ip}')\">🔓 解锁</button>"
+                            html += f"<button class='btn-sm btn-warning'{btn_disabled} onclick=\"sendCmd('unlock_chat', '', '{btn_ip}')\">🔓 解锁</button>"
                         else:
-                            html += f"<button class='btn-sm' onclick=\"sendCmd('lock_chat', '', '{btn_ip}')\">🔒 锁定</button>"
+                            html += f"<button class='btn-sm'{btn_disabled} onclick=\"sendCmd('lock_chat', '', '{btn_ip}')\">🔒 锁定</button>"
 
                         html += f"<button class='btn-sm' onclick=\"showTrack('{dev_id}')\">轨迹</button>"
                         html += f"<button class='btn-sm' onclick=\"showCloudLogs('{dev_id}')\">📄 日志</button>"
