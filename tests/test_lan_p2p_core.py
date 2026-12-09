@@ -2394,9 +2394,9 @@ class LanP2PCoreTests(unittest.TestCase):
 
         default_start = source.index("private static final class DefaultNetworkCallback")
         wifi_start = source.index("private static final class WifiLanNetworkCallback", default_start)
-        owner_start = source.index("static final class NetworkCallbackCleanupOwner", wifi_start)
+        callback_helper_start = source.index("private boolean unregisterNetworkCallbackSafely", wifi_start)
         default_callback = source[default_start:wifi_start]
-        wifi_callback = source[wifi_start:owner_start]
+        wifi_callback = source[wifi_start:callback_helper_start]
         self.assertEqual(default_callback.count('executeMaintenance("peer-route-refresh"'), 4)
         # Refresh calls belong inside queued Runnable lambdas, not on callback threads.
         self.assertEqual(len(re.findall(
@@ -3582,8 +3582,8 @@ class LanP2PCoreTests(unittest.TestCase):
         self.assertIn("(networkCallback == null || wifiLanNetworkCallback == null)", method)
         self.assertIn("Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP", method)
         register = extract_java_method(source, "private void registerNetworkCallback()")
-        self.assertIn("registrar.registerDefault(cm, networkCallback, defaultNetworkRequest)", register)
-        self.assertIn("registrar.register(cm, wifiRequest, wifiLanNetworkCallback)", register)
+        self.assertIn("registrar.registerDefault(manager, networkCallback, defaultRequest)", register)
+        self.assertIn("registrar.register(manager, wifiRequest, wifiLanNetworkCallback)", register)
         adapter_start = source.index("private static final NetworkCallbackRegistrar SYSTEM_NETWORK_CALLBACK_REGISTRAR")
         adapter_end = source.index("private volatile NetworkCallbackRegistrar networkCallbackRegistrar", adapter_start)
         adapter = source[adapter_start:adapter_end]
