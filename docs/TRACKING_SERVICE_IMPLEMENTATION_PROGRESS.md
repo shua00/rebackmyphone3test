@@ -109,3 +109,38 @@
 - [审计与风险台账](TRACKING_SERVICE_AUDIT_AND_RISK_LEDGER.md)
 - [状态与资源所有权/生命周期契约](TRACKING_SERVICE_OWNERSHIP_AND_LIFECYCLE.md)
 - [项目文档总索引](README.md)
+
+
+## 7. TS-NET-01：NetworkCallback 注册/销毁竞态（2026-12-09 接续）
+
+### 固定基线与边界
+
+- 生产精确源码 Baseline：提交 `12e434c02fcf96adfa0488145aae4847e2999bde`，`TrackingService.java` Blob `8be30a62c67033284ff141fd04ce508866f11101`。
+- 测试 Candidate 已包含 R-REG-1～R-REG-3 的隔离候选改动；Run #353 总状态为 completed/success。
+- 生产运行时代码仍冻结；Candidate 结果不代表生产分支已修复。
+- TS-NET-01 Stage 0：`IN_PROGRESS / NOT PASSED / NOT EXIT`。
+
+### R-REG 结果
+
+| 项目 | 当前状态 | 证据/说明 |
+|---|---|---|
+| R-REG-1 启动注册与 selfHeal 双注册 | Candidate 已修复并通过隔离对照 | Run #337 Baseline 复现；Run #338 Candidate 通过 |
+| R-REG-2 注册 IPC 与 onDestroy 交错 | Candidate 已修复并通过隔离对照 | Run #348 Baseline 复现；Run #349 Candidate 通过 |
+| R-REG-3 两项 callback 注销异常隔离 | Candidate 已修复并通过 | Run #350 Baseline、Run #351 修复前 Candidate 复现；Run #353 Candidate 总状态通过 |
+| R-REG-4 TaskRemoved 生命周期 | `OBSERVATION_PENDING` | 不是已确认缺陷；需要真机观察系统实际销毁、回调状态和重建行为 |
+
+### R-REG-4 文档化交付
+
+- 新增 [TS_LC_01_04_TASK_REMOVED_OBSERVATION.md](TS_LC_01_04_TASK_REMOVED_OBSERVATION.md)。
+- 文档提交：`a1d1ede77c9647b8f4692a0a16405b62fe9cd08e`，分支 `test/android-r-reg-04-task-removed-observation`。
+- 已回读核验文件 Blob：`7242c71af16f31a2f767d5dad4fce89a77f67370`。
+- 内容包含生产/Candidate 源码事实、Robolectric 与真机证据边界、最近任务划除步骤、logcat/dumpsys 采集命令、记录表和判定规则。
+- 本次提交为 docs-only；查询该提交的 push workflow runs 未返回运行记录，因此不宣称 CI 通过。
+- 当前没有真机执行证据，R-REG-4 不关闭。
+
+### 下一步
+
+1. 在至少一台实际 Android 设备上按 R-REG-4 文档执行，保存 APK 身份、完整 logcat 和 dumpsys 原始输出。
+2. 如观察到可重复的旧 callback 残留、重复注册或资源泄漏，再建立独立缺陷复现；不得预设缺陷。
+3. 随后在同一隔离 Candidate 收敛验证 Run #217 历史注销治理回归线，并进行 R-REG-1～R-REG-3 与完整 Android 测试回归。
+4. Stage 0 / Framework Design Freeze 完成并经用户明确授权前，不向生产分支移植运行时代码。
