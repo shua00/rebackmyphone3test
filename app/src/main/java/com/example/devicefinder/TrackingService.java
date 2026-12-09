@@ -182,6 +182,7 @@ public class TrackingService extends Service implements LocationListener {
     interface NetworkCallbackRegistrar {
         void onRegistrationAttempt();
         void onRegistrationFinished();
+        void onDestroyAttempt();
         void registerDefault(ConnectivityManager manager,
                 ConnectivityManager.NetworkCallback callback,
                 android.net.NetworkRequest legacyFallbackRequest);
@@ -195,6 +196,7 @@ public class TrackingService extends Service implements LocationListener {
             new NetworkCallbackRegistrar() {
         @Override public void onRegistrationAttempt() { }
         @Override public void onRegistrationFinished() { }
+        @Override public void onDestroyAttempt() { }
         @Override public void registerDefault(ConnectivityManager manager,
                 ConnectivityManager.NetworkCallback callback,
                 android.net.NetworkRequest legacyFallbackRequest) {
@@ -11074,6 +11076,8 @@ public class TrackingService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        NetworkCallbackRegistrar lifecycleRegistrar = networkCallbackRegistrar;
+        lifecycleRegistrar.onDestroyAttempt();
         logLifecycle("SERVICE_DESTROY", "isForegroundStarted=" + isForegroundStarted);
         FileLogger.log(this, "SERVICE", "🛑 服务销毁");
         lanDispatchGate.closeService(() -> {
@@ -11183,9 +11187,11 @@ public class TrackingService extends Service implements LocationListener {
             NetworkCallbackRegistrar registrar = networkCallbackRegistrar;
             if (cm != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 registrar.unregister(cm, networkCallback);
+                networkCallback = null;
             }
             if (cm != null && wifiLanNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 registrar.unregister(cm, wifiLanNetworkCallback);
+                wifiLanNetworkCallback = null;
             }
         } catch (Exception ignored) {}
     }

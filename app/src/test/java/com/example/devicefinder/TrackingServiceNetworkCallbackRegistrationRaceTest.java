@@ -3,6 +3,7 @@ package com.example.devicefinder;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.net.ConnectivityManager;
@@ -33,8 +34,9 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             implements TrackingService.NetworkCallbackRegistrar {
         final Set<ConnectivityManager.NetworkCallback> registered =
                 Collections.newSetFromMap(new IdentityHashMap<>());
-        final CountDownLatch registrationAttempts = new CountDownLatch(2);
-        final CountDownLatch registrationFinished = new CountDownLatch(2);
+        final CountDownLatch registrationAttempts;
+        final CountDownLatch registrationFinished;
+        final CountDownLatch destroyAttempted = new CountDownLatch(1);
         final CountDownLatch firstDefaultEntered = new CountDownLatch(1);
         final CountDownLatch allowFirstDefault = new CountDownLatch(1);
         final java.util.concurrent.atomic.AtomicInteger defaultAttempts =
@@ -42,12 +44,25 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
         final java.util.concurrent.atomic.AtomicInteger wifiAttempts =
                 new java.util.concurrent.atomic.AtomicInteger();
 
+        RecordingRegistrar() {
+            this(2);
+        }
+
+        RecordingRegistrar(int expectedRegistrationCalls) {
+            registrationAttempts = new CountDownLatch(expectedRegistrationCalls);
+            registrationFinished = new CountDownLatch(expectedRegistrationCalls);
+        }
+
         @Override public void onRegistrationAttempt() {
             registrationAttempts.countDown();
         }
 
         @Override public void onRegistrationFinished() {
             registrationFinished.countDown();
+        }
+
+        @Override public void onDestroyAttempt() {
+            destroyAttempted.countDown();
         }
 
         @Override public void registerDefault(ConnectivityManager manager,
@@ -190,4 +205,60 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             if (controller != null) controller.destroy();
         }
     }
+
+    @Test
+    public void destroyInterleavedWithRegistrationMustLeaveNoSystemCallbacks() throws Exception {
+        RecordingRegistrar registrar = new RecordingRegistrar(1);
+        StartupInjectedService.registrar = registrar;
+        ServiceController<StartupInjectedService> controller = null;
+        Thread destroyThread = null;
+        CountDownLatch destroyFinished = new CountDownLatch(1);
+        AtomicReference<Throwable> destroyFailure = new AtomicReference<>();
+        try {
+            controller = Robolectric.buildService(StartupInjectedService.class).create();
+            StartupInjectedService service = controller.get();
+            assertTrue("startup must enter the blocked registration IPC",
+                    registrar.firstDefaultEntered.await(5, TimeUnit.SECONDS));
+
+            final ServiceController<StartupInjectedService> activeController = controller;
+            destroyThread = new Thread(() -> {
+                try {
+                    activeController.destroy();
+                } catch (Throwable failure) {
+                    destroyFailure.set(failure);
+                } finally {
+                    destroyFinished.countDown();
+                }
+            }, "test-service-destroy-during-registration");
+            destroyThread.start();
+
+            assertTrue("onDestroy must enter while register is still blocked",
+                    registrar.destroyAttempted.await(5, TimeUnit.SECONDS));
+            // Release only after teardown has entered its production path. If teardown
+            // does not serialize with registration, the callback is published too late.
+            registrar.allowFirstDefault.countDown();
+
+            assertTrue("the in-flight registration must finish",
+                    registrar.registrationFinished.await(5, TimeUnit.SECONDS));
+            assertTrue("onDestroy must finish after registration settles",
+                    destroyFinished.await(5, TimeUnit.SECONDS));
+            if (destroyFailure.get() != null) {
+                throw new AssertionError("onDestroy path failed unexpectedly", destroyFailure.get());
+            }
+
+            assertEquals("Destroy return must imply an empty system-side callback set",
+                    0, registrar.registeredCount());
+            assertNull("default callback handle must be cleared after successful unregister",
+                    field(service, "networkCallback"));
+            assertNull("Wi-Fi callback handle must be cleared after successful unregister",
+                    field(service, "wifiLanNetworkCallback"));
+        } finally {
+            registrar.allowFirstDefault.countDown();
+            if (destroyThread != null) destroyThread.join(5000);
+            if (controller != null && destroyFinished.getCount() != 0) controller.destroy();
+            registrar.clear();
+        }
+    }
+
+
 }
