@@ -78,15 +78,25 @@ class Server2IpProvenanceTests(unittest.TestCase):
 
     @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
     def test_report_state_ordering_rejects_delayed_old_report_and_accepts_reboot_with_new_clock(self):
-        current = {"timestamp": 2_000_000, "uptime_ms": 200, "received_at": 2_100_000}
-        delayed = {"timestamp": 1_000_000, "uptime_ms": 1000, "received_at": 2_200_000}
-        rebooted = {"timestamp": 3_000_000, "uptime_ms": 10, "received_at": 3_100_000}
-        same_time_newer_uptime = {"timestamp": 3_000_000, "uptime_ms": 20, "received_at": 3_200_000}
-        same_time_older_uptime = {"timestamp": 3_000_000, "uptime_ms": 5, "received_at": 3_300_000}
+        base_ms = 1_800_000_000_000
+        current = {"timestamp": base_ms + 2_000, "uptime_ms": 200, "received_at": base_ms + 3_000}
+        delayed = {"timestamp": base_ms + 1_000, "uptime_ms": 1000, "received_at": base_ms + 4_000}
+        rebooted = {"timestamp": base_ms + 3_000, "uptime_ms": 10, "received_at": base_ms + 4_000}
+        same_time_newer_uptime = {"timestamp": base_ms + 3_000, "uptime_ms": 20, "received_at": base_ms + 5_000}
+        same_time_older_uptime = {"timestamp": base_ms + 3_000, "uptime_ms": 5, "received_at": base_ms + 6_000}
         self.assertFalse(server2._is_report_state_newer(current, delayed))
         self.assertTrue(server2._is_report_state_newer(current, rebooted))
         self.assertTrue(server2._is_report_state_newer(rebooted, same_time_newer_uptime))
         self.assertFalse(server2._is_report_state_newer(same_time_newer_uptime, same_time_older_uptime))
+
+    @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
+    def test_seconds_and_far_future_timestamps_are_not_ordering_keys(self):
+        now_ms = int(time.time() * 1000)
+        current = {"timestamp": now_ms - 10_000, "received_at": now_ms - 9_000, "uptime_ms": 10}
+        seconds_timestamp = {"timestamp": now_ms // 1000, "received_at": now_ms + 1, "uptime_ms": 20}
+        far_future = {"timestamp": now_ms + 2 * 86400000, "received_at": now_ms + 2, "uptime_ms": 20}
+        self.assertFalse(server2._is_report_state_newer(current, seconds_timestamp))
+        self.assertFalse(server2._is_report_state_newer(current, far_future))
 
     @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
     def test_http_report_is_not_compared_against_udp_only_server_receive_time(self):
@@ -105,16 +115,18 @@ class Server2IpProvenanceTests(unittest.TestCase):
 
     @unittest.skipIf(BASELINE, "the pinned production baseline has no report ordering gate")
     def test_report_without_device_timestamp_cannot_replace_timestamped_state(self):
-        current = {"timestamp": 2_000_000, "uptime_ms": 200, "received_at": 2_100_000}
-        incoming_without_timestamp = {"received_at": 2_200_000, "uptime_ms": 300}
+        now_ms = int(time.time() * 1000)
+        current = {"timestamp": now_ms - 10_000, "uptime_ms": 200, "received_at": now_ms - 9_000}
+        incoming_without_timestamp = {"received_at": now_ms + 1, "uptime_ms": 300}
         self.assertFalse(server2._is_report_state_newer(current, incoming_without_timestamp))
 
     @unittest.skipIf(BASELINE, "the pinned production baseline has no atomic report publisher")
     def test_stale_report_does_not_replace_current_state_and_http_source_stays_non_routable(self):
+        now_ms = int(time.time() * 1000)
         current = {
-            "timestamp": 2_000_000,
+            "timestamp": now_ms - 10_000,
             "uptime_ms": 200,
-            "received_at": 2_100_000,
+            "received_at": now_ms - 9_000,
             "network": {"local_ip": "192.168.1.55"},
             "udp_source_ip": "10.40.0.23",
             "udp_source_received_at": int(time.time() * 1000),
@@ -123,13 +135,13 @@ class Server2IpProvenanceTests(unittest.TestCase):
         with patch.dict(server2.ALL_DEVICES_STATUS, {"device-a": current}, clear=True):
             self.assertFalse(server2._publish_report_state(
                 "device-a",
-                {"timestamp": 1_000_000, "uptime_ms": 100, "received_at": 2_200_000,
+                {"timestamp": now_ms - 20_000, "uptime_ms": 100, "received_at": now_ms + 1,
                  "network": {"local_ip": "192.168.1.99"}},
                 "203.0.113.44"))
             self.assertEqual("192.168.1.55", server2.ALL_DEVICES_STATUS["device-a"]["network"]["local_ip"])
             self.assertTrue(server2._publish_report_state(
                 "device-a",
-                {"timestamp": 3_000_000, "uptime_ms": 10, "received_at": 3_100_000,
+                {"timestamp": now_ms - 5_000, "uptime_ms": 10, "received_at": now_ms + 2,
                  "network": {"local_ip": "192.168.1.99"}},
                 "203.0.113.44"))
             merged = server2.ALL_DEVICES_STATUS["device-a"]

@@ -43,3 +43,8 @@ A new real-service test starts an isolated Server2 subprocess and real TCP HTTP 
 ## Ordering gate refinement
 
 The report ordering comparator now uses only the device report timestamp. Generic received_at is deliberately excluded from ordering because UDP chat ingress also updates that field; comparing an HTTP device timestamp to a more recent server receive time could reject a valid report under ordinary clock skew. If the current state has no report timestamp (for example, UDP-only state), the first HTTP report may publish. If a current report timestamp exists and the incoming report omits its device timestamp, the incoming report fails closed.
+
+
+## Timestamp validity boundary
+
+The live-state comparator now accepts only millisecond device timestamps that pass the same basic validity envelope as save_report: at least 1e12 and no more than 24 hours ahead of server received_at. Seconds-scale or far-future timestamps are not ordering keys. This avoids a malformed timestamp pinning the in-memory snapshot ahead of subsequent valid reports.

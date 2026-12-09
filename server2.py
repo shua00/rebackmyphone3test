@@ -940,12 +940,13 @@ def _normalized_report_timestamp_ms(report):
     """
     report = report if isinstance(report, dict) else {}
     value = report.get("timestamp")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+    received_at = report.get("received_at")
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or value < 1000000000000
+            or isinstance(received_at, bool) or not isinstance(received_at, (int, float))
+            or value > received_at + 86400000):
         return None
-    value = int(value)
-    if value < 10000000000:
-        value *= 1000
-    return value
+    return int(value)
 
 
 def _is_report_state_newer(current, incoming):
