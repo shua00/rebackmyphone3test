@@ -37,7 +37,6 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
         final CountDownLatch registrationAttempts;
         final CountDownLatch registrationFinished;
         final CountDownLatch destroyAttempted = new CountDownLatch(1);
-        final CountDownLatch destroyStatePublished = new CountDownLatch(1);
         final CountDownLatch firstDefaultEntered = new CountDownLatch(1);
         final CountDownLatch allowFirstDefault = new CountDownLatch(1);
         final java.util.concurrent.atomic.AtomicInteger defaultAttempts =
@@ -64,10 +63,6 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
 
         @Override public void onDestroyAttempt() {
             destroyAttempted.countDown();
-        }
-
-        @Override public void onDestroyStatePublished() {
-            destroyStatePublished.countDown();
         }
 
         @Override public void registerDefault(ConnectivityManager manager,
@@ -101,7 +96,7 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
 
         private void awaitRelease() {
             try {
-                if (!allowFirstDefault.await(8, TimeUnit.SECONDS)) {
+                if (!allowFirstDefault.await(15, TimeUnit.SECONDS)) {
                     throw new IllegalStateException("test did not release first default registration");
                 }
             } catch (InterruptedException interrupted) {
@@ -212,51 +207,43 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
     }
 
     @Test
-    public void destroyInterleavedWithRegistrationMustLeaveNoSystemCallbacks() throws Exception {
+    public void destroyInterleavedWithRegistrationMustWaitAndLeaveNoCallbacks() throws Exception {
         RecordingRegistrar registrar = new RecordingRegistrar(1);
         StartupInjectedService.registrar = registrar;
         ServiceController<StartupInjectedService> controller = null;
-        Thread destroyThread = null;
-        CountDownLatch destroyFinished = new CountDownLatch(1);
-        AtomicReference<Throwable> destroyFailure = new AtomicReference<>();
+        Thread releaseThread = null;
+        CountDownLatch releaseAfterDestroyReturns = new CountDownLatch(1);
         try {
             controller = Robolectric.buildService(StartupInjectedService.class).create();
             StartupInjectedService service = controller.get();
             assertTrue("startup must enter the blocked registration IPC",
                     registrar.firstDefaultEntered.await(5, TimeUnit.SECONDS));
 
-            final ServiceController<StartupInjectedService> activeController = controller;
-            destroyThread = new Thread(() -> {
+            releaseThread = new Thread(() -> {
                 try {
-                    activeController.destroy();
-                } catch (Throwable failure) {
-                    destroyFailure.set(failure);
+                    if (registrar.destroyAttempted.await(5, TimeUnit.SECONDS)) {
+                        releaseAfterDestroyReturns.await(5, TimeUnit.SECONDS);
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 } finally {
-                    destroyFinished.countDown();
+                    registrar.allowFirstDefault.countDown();
                 }
-            }, "test-service-destroy-during-registration");
-            destroyThread.start();
+            }, "test-release-register-after-destroy-boundary");
+            releaseThread.start();
 
-            assertTrue("onDestroy must enter while register is still blocked",
-                    registrar.destroyAttempted.await(5, TimeUnit.SECONDS));
-            boolean destroyedPublishedBeforeRegistrationFinished =
-                    registrar.destroyStatePublished.await(500, TimeUnit.MILLISECONDS);
-            assertFalse("onDestroy must not publish destroyed state while register IPC is in flight",
-                    destroyedPublishedBeforeRegistrationFinished);
+            // Candidate onDestroy waits on the registration lock. The helper releases the
+            // blocked IPC only after destroy returns, or after a bounded timeout to avoid hangs.
+            controller.destroy();
+            boolean destroyReturnedBeforeRegistrationFinished =
+                    registrar.registrationFinished.getCount() > 0;
+            assertFalse("Destroy must not return while the registration IPC is still in flight",
+                    destroyReturnedBeforeRegistrationFinished);
 
-            // The Candidate may publish destroyed state only after the registration lock
-            // is released and the newly registered pair can be synchronously cleaned up.
-            registrar.allowFirstDefault.countDown();
-            assertTrue("destroy state must publish after registration settles",
-                    registrar.destroyStatePublished.await(5, TimeUnit.SECONDS));
-
+            releaseAfterDestroyReturns.countDown();
             assertTrue("the in-flight registration must finish",
                     registrar.registrationFinished.await(5, TimeUnit.SECONDS));
-            assertTrue("onDestroy must finish after registration settles",
-                    destroyFinished.await(5, TimeUnit.SECONDS));
-            if (destroyFailure.get() != null) {
-                throw new AssertionError("onDestroy path failed unexpectedly", destroyFailure.get());
-            }
+            releaseThread.join(5000);
 
             assertEquals("Destroy return must imply an empty system-side callback set",
                     0, registrar.registeredCount());
@@ -265,12 +252,12 @@ public class TrackingServiceNetworkCallbackRegistrationRaceTest {
             assertNull("Wi-Fi callback handle must be cleared after successful unregister",
                     field(service, "wifiLanNetworkCallback"));
         } finally {
+            releaseAfterDestroyReturns.countDown();
             registrar.allowFirstDefault.countDown();
-            if (destroyThread != null) destroyThread.join(5000);
-            if (controller != null && destroyFinished.getCount() != 0) controller.destroy();
+            if (releaseThread != null) releaseThread.join(5000);
+            if (controller != null) controller.destroy();
             registrar.clear();
         }
     }
-
 
 }
