@@ -385,3 +385,28 @@ P0-5 的准确解释：它证明了“Socket 已 bind 并全局发布”与“Li
 - 生产分支对应 Python 源文件 Blob 仍不同，生产未同步。没有修改协议、SQLite schema、依赖或 CI workflow。
 - Stage 0 保持 `IN_PROGRESS / NOT PASSED / NOT EXIT`；本节不构成 TS-NET-01 Exit 或 Framework Design Freeze。
 
+## 16. TS-NET-01 Python 三服务永久阻塞与外部强制终止边界（2026-12-09）
+
+### 16.1 精确提交与 CI
+
+- 隔离仓库/分支：`shua00/rebackmyphone3test` / `test/ts-net-01-p0-ingress-lease-20261205`。
+- chat.py / rescue2.py hard-stop 修正提交：`cb55ac5b43ef795725f556e828854b462399b2eb`；Run [48219618284](https://github.com/shua00/rebackmyphone3test/actions/runs/48219618284)（#307）成功，Python 661 passed / 1 skipped。
+- Server2 永久 SQLite schema lock 探针提交：`88c8c9cf34ecc94e87f1ca3badcedac1127f9b93`；Run [48220294568](https://github.com/shua00/rebackmyphone3test/actions/runs/48220294568)（#308）成功，Python 662 passed / 1 skipped。
+- Server2 外部 supervisor hard-stop 探针最终提交：`5bd73065267753ecbdc867d88ee4063d109eaa59`；Run [48220504264](https://github.com/shua00/rebackmyphone3test/actions/runs/48220504264)（#309）成功，Python 663 passed / 1 skipped。
+- 三轮 Run 的其他平台/模拟器/诊断任务均成功；Android Build 按路径过滤 skipped。上述每个 Run 均以其对应提交 SHA 触发，不把后续文档提交 SHA 当作被测代码 SHA。
+
+### 16.2 新增服务级故障注入
+
+1. **chat.py / rescue2.py 永久 HTTP Handler：** Candidate 与固定生产 Baseline wrapper 均执行真实子进程、真实 TCP/UDP Listener 和永久阻塞 Handler。Candidate 的协调关闭不能强杀 Python 线程；测试确认 SIGTERM 后进程仍存活，再由父进程模拟 supervisor 强制终止并验证进程退出及 TCP/UDP 端口释放。Pinned Baseline 没有当前协调器，按旧入口启动并验证 OS 默认 SIGTERM 行为，不伪造其拥有新生命周期入口。
+2. **Server2 永久 SQLite schema lock：** 父进程持有 SQLite `BEGIN EXCLUSIVE`，子进程真实 UDP startup Listener 在 schema migration 中等待锁。SIGTERM 后，Server2 有界 shutdown report 必须保留 `timed_out=true` 和存活的 UDP Worker 事实，同时关闭 main TCP、health TCP、UDP Socket；daemon Worker 不能阻止进程按有界路径退出。
+3. **Server2 永久 HTTP Executor Worker：** 真实 `start_server()`、TCP accept loop 和 ThreadPoolExecutor 接收一个忽略 Socket close 的永久阻塞 Handler。SIGTERM 后必须报告仍有未完成 Executor 工作，进程因非 daemon Executor Worker 而继续存活；父进程随后模拟 supervisor `SIGKILL`，确认进程退出且 TCP/UDP 端口释放。
+
+### 16.3 证据边界与当前结论
+
+- 上述测试证明的是隔离 Linux 子进程中的应用层 shutdown、资源撤销/关闭、阻塞 Worker 可观测性，以及外部强制终止能够给永久阻塞线程提供最终进程级上界。
+- chat.py / rescue2.py hard-stop 测试同时在固定生产 Baseline 与 Candidate 执行；Server2 新增 SQLite lock / Executor hard-stop 测试运行在 Candidate。Server2 固定 Baseline 的入口/生命周期差异没有被本批 Server2 探针覆盖，不得外推。
+- `proc.kill()` 是 CI 父进程模拟外部 supervisor，不是 systemd integration；没有验证 Armbian unit 的 `KillSignal`、`TimeoutStopSec`、`SendSIGKILL`、stop timeout 实际值、journald 或部署主机进程树。
+- 与此前 P0-1b stale endpoint overwrite + Listener rebind 组合测试（提交 `e67ff1bf42ba331b642103291cbe8b7565037416`，Run #300）合并看，当前隔离 Harness 已覆盖固定 Baseline 的主要 P0 ingress/rebind 复现，并覆盖 Candidate 的三服务 shutdown/hard-stop 故障边界。
+- 这只关闭 TS-NET-01 Python 三服务真实 Listener Harness 的本批隔离验证子项；不关闭 Stage 0 的 Android/TrackingService 完整调用图、Transfer/Peer Route/Retry/API-OEM 矩阵、全局事实/推断/未知清单等其余审计线。
+- 生产分支当前 HEAD（核验时间 2026-12-09）为 `f49c7e4367acc836439ae85d94f6bd7291798bc4`；生产运行时代码、生产测试、协议、schema、依赖均未修改。隔离测试分支当前 HEAD 为 `5bd73065267753ecbdc867d88ee4063d109eaa59`。
+- Stage 0 仍为 `IN_PROGRESS / NOT PASSED / NOT EXIT`；P4-19 状态不因本节改变。不得进入 Stage 1，不得同步生产。Stage 0 Exit 后仍必须先完成 Framework Design Freeze；Armbian systemd 现场证据仍须用户授权后单独取得。
