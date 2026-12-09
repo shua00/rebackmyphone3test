@@ -147,3 +147,34 @@
 3. 对 callback 注销成功、单项异常隔离、句柄保留/重试等路径做 Baseline/Candidate 对照，并保留 R-REG-1～R-REG-3 回归。
 4. 对 Alarm/Job 只验证应用侧 schedule 请求、参数和取消策略；系统真实触发仍不由 Robolectric 代替。
 5. 先在测试仓库完成代码审查、测试和 CI；Stage 0 / Framework Design Freeze 完成并经用户明确授权前，不向生产分支移植运行时代码。
+
+### R-REG-3 / Run #217 历史治理回核（2026-12-09，只读）
+
+当前测试分支 HEAD：`025e6d6d0cc74849999f885959810241ec99e463`。
+
+| 对象 | 当前 Candidate | Run #217 历史版本 |
+|---|---|---|
+| `TrackingService.java` Blob | `8f0dfcc6184a86cfce91af17f8bee8d177d90df4` | `c2a77b1e991d16fe794e7424f643f922c7956adb` |
+| 注销失败处理 | `onDestroy()` 对两个 callback 分别 try/catch；失败时保留对应 Service 字段句柄 | `cleanupNetworkCallbacks()` 返回清理结果；失败句柄转交进程级 `NetworkCallbackCleanupOwner` |
+| 失败后的后续清理 | 当前源码未见进程级 owner 或有界重试 | 静态 owner 使用主 Looper Handler，退避序列 1s/5s/30s/120s/600s；预算耗尽后保留待清理句柄，后续新 Service 注册前再同步重试 |
+| Callback 对 Service 的引用 | 当前注册路径创建匿名内部 Callback | 静态 Callback 仅持有 `WeakReference<TrackingService>` |
+| 新注册前防重复 | 当前注册路径尝试注销旧句柄，但注销异常被忽略，随后仍清空字段并继续注册 | 先清理 Service 自身和进程级遗留句柄；清理状态不确定时 fail closed，阻止创建新 pair |
+| 历史测试文件 | 当前树未包含下列两份历史测试 | `TrackingServiceNetworkCallbackLifecycleTest.java`、`TrackingServiceNetworkCallbackRegistrationRollbackTest.java` |
+
+**当前 Candidate 的静态风险点（仅针对测试 Candidate，不代表生产已发生）：**
+
+1. `registerNetworkCallback()` 的旧句柄预清理路径在 unregister 抛异常时仍将字段置空，可能丢失仍登记在系统侧的 callback 句柄。
+2. 成对注册失败的 catch 路径尝试回滚后，无论 unregister 是否成功都会将两个字段置空；缺少可继续清理的句柄所有权。
+3. `onDestroy()` 虽已隔离两项注销异常，但失败句柄仍留在即将销毁的 Service 字段中；当前 Candidate 未见转交进程级 owner 或后续重试。
+4. 当前匿名 Callback 会捕获外部 Service；若系统侧注销失败且 Callback 仍被持有，缺少历史版本的 WeakReference 隔离。
+5. 当前 `TrackingServiceNetworkCallbackRegistrationRaceTest` 有 R-REG-1、R-REG-2 和两项 R-REG-3 注销异常测试；当前 `TrackingServiceLifecycleTest` 未见 `onTaskRemoved()` 的 Alarm/Job 应用侧调度断言。
+
+上述结论来自当前 Candidate 与 Run #217 精确源码快照的只读对照。尚未执行新测试，也未修改运行时代码。
+
+### 下一批 Candidate 工作包：Run #217 机制的最小复用与回归
+
+1. 先把历史测试场景映射到当前 `NetworkCallbackRegistrar` seam，明确哪些测试可原样复用、哪些需要适配，避免旧测试绕过当前注册器。
+2. 在 Candidate 中补齐失败句柄保留、进程级 owner、有界重试、静态 WeakReference Callback、清理未确定时阻止新注册的完整所有权链。
+3. 建立 Baseline/Candidate 对照，至少覆盖部分注册失败后的回滚失败、后续重试、onDestroy 失败后转交 owner、新 Service 注册前清理旧 callback、API 23/24/25 路径。
+4. 增加 `onTaskRemoved()` 对 Alarm/Job 调度请求及参数的应用侧测试；不将 Robolectric 结果描述为 Android 系统真实触发或服务复活证据。
+5. 保留并回归 R-REG-1～R-REG-3 现有测试；完成 Candidate 全量 Android 测试和 CI 后，再讨论 Stage 0 Exit。生产分支继续冻结。
